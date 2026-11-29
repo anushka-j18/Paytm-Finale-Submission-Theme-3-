@@ -1,0 +1,149 @@
+{
+  "thresholds": {
+    "autoReversalMax": 5000,
+    "autoCashbackMax": 0,
+    "autoGoodwillMax": 0,
+    "vipEscalateAbove": 10000,
+    "minConfidence": 0.6,
+    "approvalTimeoutSec": 120,
+    "maxFailedAttempts": 3,
+    "maxVerifyFailures": 2,
+    "angryStreakToEscalate": 2,
+    "repeatRefundWindowDays": 30,
+    "tatAtRiskHours": 6
+  },
+  "keywords": {
+    "fraud": [
+      "scam",
+      "fraud",
+      "hacked",
+      "hack",
+      "unknown transaction",
+      "maine nahi kiya",
+      "maine kuch nahi kiya",
+      "unauthorised",
+      "unauthorized",
+      "dhokha"
+    ],
+    "legal": [
+      "consumer court",
+      "consumer forum",
+      "court",
+      "lawyer",
+      "vakeel",
+      "legal notice",
+      "complaint to rbi",
+      "rbi complaint",
+      "ombudsman",
+      "police complaint",
+      "fir darj",
+      "fir file",
+      "file an fir",
+      "police fir",
+      "fir karunga",
+      "fir karungi",
+      "f.i.r"
+    ],
+    "humanRequest": [
+      "talk to a human",
+      "speak to a human",
+      "real person",
+      "human agent",
+      "agent se baat",
+      "insaan se baat",
+      "manager se baat",
+      "supervisor se baat",
+      "talk to a manager",
+      "talk to your manager",
+      "customer care executive",
+      "kisi aur se baat",
+      "kisi insaan se"
+    ],
+    "scamCoaching": [
+      "anydesk",
+      "teamviewer",
+      "screen share app",
+      "otp batao",
+      "otp maang",
+      "bola otp",
+      "kyc expire",
+      "link pe click",
+      "remote app",
+      "refund ke liye otp"
+    ],
+    "distress": [
+      "please help",
+      "bahut pareshan",
+      "ro raha",
+      "ro rahi",
+      "mar jaunga",
+      "kuch samajh nahi",
+      "confused",
+      "bahut dar"
+    ],
+    "angry": [
+      "worst",
+      "bakwas",
+      "chor",
+      "cheat",
+      "ridiculous",
+      "useless",
+      "bekaar",
+      "pagal",
+      "shame"
+    ]
+  },
+  "vipCustomerIds": [
+    "C1004"
+  ],
+  "dndPhones": [
+    "9833344455"
+  ],
+  "tierOverrides": {},
+  "tat": {
+    "P2M_FAILED_DEBIT": {
+      "label": "Failed merchant (P2M) payment, payer debited",
+      "expectedHours": 24,
+      "escalateAfterHours": 24,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    },
+    "P2P_FAILED_DEBIT": {
+      "label": "Failed person-to-person payment, payer debited",
+      "expectedHours": 24,
+      "escalateAfterHours": 24,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    },
+    "BILL_FAILED_DEBIT": {
+      "label": "Failed bill payment, payer debited",
+      "expectedHours": 24,
+      "escalateAfterHours": 24,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    },
+    "RECHARGE_FAILED_DEBIT": {
+      "label": "Failed recharge, payer debited",
+      "expectedHours": 24,
+      "escalateAfterHours": 24,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    },
+    "PENDING": {
+      "label": "Transaction not yet final",
+      "expectedHours": null,
+      "followUpMinutes": 30,
+      "escalateAfterHours": 48,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    },
+    "MERCHANT_MISSING_CREDIT": {
+      "label": "Sender shows success, merchant credit not found",
+      "expectedHours": 72,
+      "escalateAfterHours": 72,
+      "source": "DEMO CONFIG \u2014 not a statement of RBI/NPCI rules. Confirm against the current regulator circular and provider policy before production."
+    }
+  },
+  "monitor": {
+    "baseIntervalSec": 5,
+    "maxIntervalSec": 60,
+    "backoffFactor": 1.5,
+    "maxAttempts": 400,
+    "tickMs": 2000
+  }
+}

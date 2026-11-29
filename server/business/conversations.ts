@@ -91,11 +91,13 @@ function lineFor(m: ConversationMessage) {
 /** History block injected into the VOICE prompt (and summaries of other chats). */
 export function memoryBlock(c: Conversation) {
   const own = c.messages.slice(-40).map(lineFor).join("\n");
-  const others = db.conversations
-    .filter((x) => x.id !== c.id && x.persona.role === c.persona.role && x.persona.accountId === c.persona.accountId && x.messages.length)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3)
-    .map((x) => `- "${x.title}" (${new Date(x.updatedAt).toLocaleDateString("en-IN")}): ${x.messages.filter((m) => m.role !== "action").slice(-3).map((m) => `${m.role === "user" ? "User" : "Myraa"}: ${m.text.slice(0, 120)}`).join(" | ")}`)
-    .join("\n");
+  const others = (c.persona.role !== "general" && c.persona.accountId)
+    ? db.conversations
+      .filter((x) => x.id !== c.id && x.persona.role === c.persona.role && x.persona.accountId === c.persona.accountId && x.messages.length)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3)
+      .map((x) => `- "${x.title}" (${new Date(x.updatedAt).toLocaleDateString("en-IN")}): ${x.messages.filter((m) => m.role !== "action").slice(-3).map((m) => `${m.role === "user" ? "User" : "Myraa"}: ${m.text.slice(0, 120)}`).join(" | ")}`)
+      .join("\n")
+    : "";
   return `MEMORY — THIS CONVERSATION SO FAR (text chat and voice are ONE conversation; the user may switch modes at any time):
 ${own || "(no earlier messages)"}
 ${others ? `\nOTHER RECENT CONVERSATIONS WITH THIS USER (for recall if they refer to them):\n${others}` : ""}

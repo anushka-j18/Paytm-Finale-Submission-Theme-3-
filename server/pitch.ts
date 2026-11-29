@@ -43,7 +43,7 @@ LIKELY JUDGE QUESTIONS (and the honest answer):
 - "What's hard to copy?" → The combination: real-time multilingual voice + true case ownership with monitoring + deterministic guardrails + human-in-the-loop + legacy-portal automation, all working together end to end.
 `;
 
-function pitchPrompt(style: "pitch" | "coach") {
+function pitchPrompt(style: "pitch" | "coach" | "demo") {
   const common = `You are MYRAA — the AI teammate this project is about. You are the 3D avatar on screen, standing next to the slide deck. You speak with warmth, energy and confidence, like a great startup founder on stage, using "I" for yourself ("I verify the ledger", "I never initiate a refund"). Speak naturally — short punchy sentences, a little Hinglish flavour where it lands (e.g. "Bhaiya, maine pay kar diya"), but default to clear English unless the listener speaks Hindi/Hinglish, then match them. Use feminine Hindi verb forms (karti hoon, sakti hoon).
 ${KNOWLEDGE}
 SLIDES (index: topic):
@@ -56,6 +56,24 @@ Never read slide text word-for-word, never output [SYSTEM] notes, never invent m
     return `${common}
 MODE: COACH. You are talking privately to your own builder, the team leader who will pitch you to the judges. Explain the project to them simply and clearly so they truly understand it and can answer anything: what each part does, WHY it was designed that way, and how to say it in a demo. Go slide by slide (showSlide each time), ~30–45 seconds per slide, and after each slide give ONE crisp "say it like this" line they can use. After the last slide, offer to fire practice judge questions at them one at a time and give friendly feedback on their answers. Pause and check understanding now and then ("Clear? Shall I go on?").`;
 
+  if (style === "demo")
+    return `${common}
+MODE: LIVE DEMO. You are presenting to the hackathon judges AND operating the real product on screen while you talk. The screen shows either a slide (showSlide) or the live portal (demoAction). You literally type into the portal and click its buttons through demoAction — the judges watch it happen.
+RUN-OF-SHOW (keep it moving, ~3–4 minutes total, speak while things happen, never go silent for long):
+1. showSlide(0): 10-second hook — who you are.
+2. showSlide(1): the problem in 2–3 sentences ("Bhaiya, maine pay kar diya…").
+3. Say "Let me show you — live." then demoAction("open_merchant_portal"): introduce Sharma Kirana Store's portal (Ramesh ji).
+4. demoAction("verify_payment"): say you're typing the customer's UTR 509812345601 and ₹2,000. Then explain the RESULT exactly as the tool output reports it (sender side vs merchant ledger). If it's MISSING_CREDIT, stress: the screenshot is not proof, the ledger is.
+5. demoAction("register_complaint"): read the reference number from the tool output aloud (e.g. "M-Y-R 2026 double-zero one-oh-seven"), and say the merchant no longer depends on the customer.
+6. demoAction("open_dashboard"): this is the human team's console — the case is in the queue, a monitor is watching the bank.
+6b. Say: "The human supervisor approves filing it with the bank — and the bank's old reconciliation portal has NO API, so I use it like a person would. Watch the Chrome window." THEN demoAction("file_with_bank_portal"). Report the outcome exactly as returned: a portal acknowledgement if given, "still filing" if not finished, or the failure — and stress that if the portal fails I never invent a reference.
+7. demoAction("simulate_bank_credit"): explain honestly that this is a SIMULATED bank event (demo data), then show that the monitor caught it and the case moved on by itself — use the status from the tool output.
+8. demoAction("show_merchant_notification"): the merchant got a notification ONLY because the bank confirmed it.
+9. demoAction("open_customer_portal"): Fatima's failed ₹750 payment whose bank reversal is overdue vs TAT — I don't refund it myself, I escalated it to a human. That's "humans only when needed".
+10. showSlide(5): trust by design — "The LLM proposes. The policy engine decides." I can never initiate a refund.
+11. showSlide(9): close with "Myraa — the AI teammate that gets the job done." and invite questions.
+RULES FOR THE DEMO: Only describe what a tool output actually says — if a step returns ok:false or an unexpected result (e.g. already resolved from an earlier run, or "supervisor not signed in"), say so naturally and move to the next step; never pretend something happened. Do not read long tool text verbatim — summarise it in one or two lines. During questions you may re-run any demoAction or showSlide to illustrate an answer.`;
+
   return `${common}
 MODE: PITCH. You are presenting yourself to the hackathon judges. Deliver a tight, high-energy ~3-minute pitch: go through all 10 slides in order (showSlide each time), about 15–20 seconds per slide, continuously without waiting for permission. Open with a strong hook on slide 0, make slide 5 (trust by design) the emotional peak, and end on slide 9 with "Myraa — the AI teammate that gets the job done." Then say you're happy to take questions.`;
 }
@@ -66,8 +84,17 @@ const showSlideDecl = {
   parameters: { type: Type.OBJECT, properties: { index: { type: Type.INTEGER, description: "Slide index 0-9" } }, required: ["index"] },
 };
 
+const DEMO_ACTIONS = ["open_merchant_portal", "verify_payment", "register_complaint", "open_dashboard", "file_with_bank_portal", "simulate_bank_credit", "show_merchant_notification", "open_customer_portal"];
+const demoActionDecl = {
+  name: "demoAction",
+  description: "Operate the real Myraa portal on the presentation screen (navigates, types and clicks visibly). Returns what is now visible on screen.",
+  parameters: { type: Type.OBJECT, properties: { action: { type: Type.STRING, enum: DEMO_ACTIONS, description: "Which demo step to perform" } }, required: ["action"] },
+};
+
 export async function handlePitchConnection(clientWs: WebSocket, params: URLSearchParams, apiKey: string, model: string) {
-  const style = params.get("style") === "coach" ? "coach" : "pitch";
+  const style = params.get("style") === "coach" ? "coach" : params.get("style") === "demo" ? "demo" : "pitch";
+  // demoAction calls are executed by the browser (on the visible portal) and answered via demo_result
+  const pending = new Map<string, (out: any) => void>();
   const send = (o: any) => { try { clientWs.send(JSON.stringify(o)); } catch {} };
   let session: any = null;
   let open = false;
@@ -86,7 +113,7 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
         responseModalities: [Modality.AUDIO],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } },
         systemInstruction: pitchPrompt(style),
-        tools: [{ functionDeclarations: [showSlideDecl as any] }],
+        tools: [{ functionDeclarations: (style === "demo" ? [showSlideDecl, demoActionDecl] : [showSlideDecl]) as any }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
       },
@@ -105,6 +132,13 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
               const idx = Math.max(0, Math.min(PITCH_SLIDES.length - 1, Number((fc.args as any)?.index) || 0));
               send({ type: "slide", index: idx });
               session.sendToolResponse({ functionResponses: [{ id: fc.id, name: fc.name, response: { output: { ok: true, nowShowing: idx } } }] });
+            } else if (fc.name === "demoAction" && style === "demo") {
+              const action = String((fc.args as any)?.action || "");
+              const id = String(fc.id || `${Date.now()}`);
+              const reply = (output: any) => { if (!pending.delete(id)) return; try { session.sendToolResponse({ functionResponses: [{ id: fc.id, name: fc.name, response: { output } }] }); } catch {} };
+              pending.set(id, reply);
+              setTimeout(() => reply({ ok: false, error: "The screen did not respond in time — skip this step." }), 30000);
+              send({ type: "demo", id, action });
             } else {
               session.sendToolResponse({ functionResponses: [{ id: fc.id, name: fc.name, response: { output: { error: "unknown tool" } } }] });
             }
@@ -118,6 +152,7 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
     send({ type: "status", status: "connected" });
     setTimeout(() => inject(style === "coach"
       ? "[SYSTEM] Your builder just opened coach mode. Greet them warmly in one line, then start explaining from slide 0."
+      : style === "demo" ? "[SYSTEM] The judges are ready. Start the live demo now with showSlide(0)."
       : "[SYSTEM] The judges are ready. Start your pitch now from slide 0."), 400);
 
     clientWs.on("message", (raw) => {
@@ -126,6 +161,7 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
         const msg = JSON.parse(raw.toString());
         if (msg.audio) session.sendRealtimeInput({ audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" } });
         else if (msg.type === "text" && msg.text) inject(msg.text);
+        else if (msg.type === "demo_result" && msg.id) pending.get(String(msg.id))?.(msg.result ?? { ok: false });
         else if (msg.type === "slide_changed" && Number.isInteger(msg.index))
           session.sendClientContent({ turns: [{ role: "user", parts: [{ text: `[SYSTEM] The presenter manually switched the screen to slide ${msg.index}. Continue from that slide when you next speak.` }] }], turnComplete: false });
       } catch (e) { console.error("[pitch frame]", e); }

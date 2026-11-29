@@ -1,16 +1,16 @@
 {
-  "buildCommand": "npx vite build",
+  "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.ts": {
+    "api/index.cjs": {
       "maxDuration": 60,
-      "includeFiles": "server/**,policy.config.json"
+      "includeFiles": "policy.config.json"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" },
-    { "source": "/legacy-portal", "destination": "/api/index?__path=/legacy-portal/" },
-    { "source": "/legacy-portal/(.*)", "destination": "/api/index?__path=/legacy-portal/$1" },
+    { "source": "/api/(.*)", "destination": "/api/index.cjs?__path=/api/$1" },
+    { "source": "/legacy-portal", "destination": "/api/index.cjs?__path=/legacy-portal/" },
+    { "source": "/legacy-portal/(.*)", "destination": "/api/index.cjs?__path=/legacy-portal/$1" },
     { "source": "/((?!api|assets|models|pitch|.*\\..*).*)", "destination": "/index.html" }
   ]
 }

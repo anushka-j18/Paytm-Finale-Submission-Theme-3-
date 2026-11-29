@@ -228,7 +228,8 @@ export default function ChatApp() {
     const empty = convs.find((c) => c.count === 0 && c.persona.role === p.role && c.persona.accountId === p.accountId);
     if (empty) { setActiveId(empty.id); setSidebarOpen(false); return (await api<Conv>(`/api/conversations/${empty.id}`)).data; }
     const r = await api<Conv>("/api/conversations", { role: p.role, accountId: p.accountId, language: langChoice || undefined });
-    if (r.ok) { setActiveId(r.data.id); setConv({ ...r.data }); loadList(); setSidebarOpen(false); return r.data; }
+    if (r.ok && r.data?.id) { setActiveId(r.data.id); setConv({ ...r.data }); loadList(); setSidebarOpen(false); return r.data; }
+    setErr((r.data as any)?.error || `Could not reach backend (HTTP ${r.status}).`);
     return null;
   };
   const ensureConv = async () => conv || (activeId ? (await api<Conv>(`/api/conversations/${activeId}`)).data : null) || (await newChat());
@@ -249,11 +250,12 @@ export default function ChatApp() {
     const t = (raw ?? text).trim();
     const photos = raw === undefined ? staged : [];
     if ((!t && photos.length === 0) || sending || uploading) return;
-    setErr(""); setText(""); setMenu(null);
-    if (photos.length) setStaged([]);
-    if (taRef.current) taRef.current.style.height = "auto";
+    setErr(""); setMenu(null);
 
     if (voice && sessionRef.current) {
+      setText("");
+      if (photos.length) setStaged([]);
+      if (taRef.current) taRef.current.style.height = "auto";
       if (photos.length) {
         const c = await ensureConv();
         if (c) {
@@ -267,7 +269,11 @@ export default function ChatApp() {
       return;
     }
 
-    const c = await ensureConv(); if (!c) return;
+    const c = await ensureConv();
+    if (!c) return;
+    setText("");
+    if (photos.length) setStaged([]);
+    if (taRef.current) taRef.current.style.height = "auto";
     const displayText = t || (photos.length > 1 ? `📎 Uploaded ${photos.length} payment screenshots` : "📎 Uploaded a payment screenshot");
     const pendingUrls = photos.map((p) => p.preview);
     setSending(true);
@@ -284,8 +290,8 @@ export default function ChatApp() {
         setUploading(false);
       }
       const r = await api<Conv>(`/api/conversations/${c.id}/messages`, { text: t, evidenceIds });
-      if (r.ok) setConv(r.data);
-      else setErr("Message failed — please try again.");
+      if (r.ok && r.data?.messages) setConv(r.data);
+      else setErr((r.data as any)?.error || `Message failed (HTTP ${r.status}) — please try again.`);
     } catch (e: any) {
       setErr(e?.message || "Upload failed — please try again.");
       await loadConv(c.id);
@@ -592,16 +598,16 @@ export default function ChatApp() {
 
         {/* messages */}
         <div ref={listRef} className="flex-1 overflow-y-auto myraa-scroll">
-          <div className="max-w-[760px] mx-auto px-5 md:px-8 xl:pr-[300px] 2xl:pr-0 pb-36 pt-2 xl:ml-[max(2rem,calc((100%-1180px)/2))]">
+          <div className="max-w-[760px] mx-auto px-5 md:px-8 xl:pr-[300px] 2xl:pr-0 pb-36 pt-1 xl:ml-[max(2rem,calc((100%-1180px)/2))]">
             {msgs.length === 0 && !sending ? (
-              <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="pt-4 md:pt-8">
-                <div className="inline-flex items-center gap-1.5 text-[12px] px-3 py-1 rounded-full glass text-blue-700 mb-4"><MyraaMark size={14} /> Myraa AI</div>
-                <div className="text-[36px] md:text-[46px] font-bold leading-[1.08] tracking-tight text-ink">Namaste! <span className="bg-gradient-to-r from-blue-700 via-blue-500 to-sky-400 bg-clip-text text-transparent">Main Myraa hoon.</span></div>
-                <div className="text-[18px] text-slate-600 mt-3 max-w-lg">Payment ki koi bhi problem — I'll check the records, register your complaint and keep you updated. Type, or tap the mic to talk.</div>
-                <div className="mt-8 grid sm:grid-cols-2 gap-3 max-w-2xl">
+              <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="pt-1">
+                <div className="inline-flex items-center gap-1.5 text-[12px] px-3 py-1 rounded-full glass text-blue-700 mb-3"><MyraaMark size={14} /> Myraa AI</div>
+                <div className="text-[32px] md:text-[42px] font-bold leading-[1.08] tracking-tight text-ink">Namaste! <span className="bg-gradient-to-r from-blue-700 via-blue-500 to-sky-400 bg-clip-text text-transparent">Main Myraa hoon.</span></div>
+                <div className="text-[16px] text-slate-600 mt-2 max-w-lg">Payment ki koi bhi problem — I'll check the records, register your complaint and keep you updated. Type, or tap the mic to talk.</div>
+                <div className="mt-5 grid sm:grid-cols-2 gap-2.5 max-w-2xl">
                   {SUGGEST[role].map((s, i) => (
                     <motion.button key={s} initial={{ opacity: 0, y: 18, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1, transition: { delay: 0.12 + i * 0.07, type: "spring", damping: 20 } }} whileHover={{ y: -4 }} whileTap={{ scale: 0.98 }} onClick={() => send(s)}
-                      className="group shine relative text-left p-5 min-h-[128px] rounded-[28px] glass cursor-pointer hover:bg-white/60 transition-colors">
+                      className="group shine relative text-left p-4 min-h-[104px] rounded-[24px] glass cursor-pointer hover:bg-white/60 transition-colors">
                       <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-white/70 text-blue-700 ring-1 ring-white"><MyraaMark size={12} /> Myraa AI</span>
                       <div className="mt-3 pr-10 text-[14.5px] font-medium leading-snug text-ink">{s}</div>
                       <span className="absolute right-4 bottom-4 w-9 h-9 rounded-full glass flex items-center justify-center text-blue-700 group-hover:translate-x-0.5 transition-transform"><ArrowUp size={16} className="rotate-90" /></span>

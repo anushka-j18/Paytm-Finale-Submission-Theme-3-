@@ -4,9 +4,10 @@ import {
   Mic, MicOff, Presentation, GraduationCap, ChevronLeft, ChevronRight, Loader2, Send,
   MessageSquareOff, Repeat, ImageOff, ShieldCheck, Zap, BellRing, Image as ImageIcon, Database, SearchCheck,
   FileCheck, Radar, RefreshCw, Lock, Headset, Users, Bot, Gauge, Inbox, SlidersHorizontal, ScrollText,
-  MonitorSmartphone, RadioTower, Sparkles, Plug, Check,
+  MonitorSmartphone, RadioTower, Sparkles, Plug, Check, MonitorPlay, RotateCcw, Globe,
 } from "lucide-react";
 import { MyraaAudioSession, type LiveState } from "../lib/audio";
+import { makeDriver } from "./portalDriver";
 import { MyraaCoreVisualizer, type MyraaEmotion } from "../components/MyraaCoreVisualizer";
 
 // ---------------------------------------------------------------- slide building blocks
@@ -153,7 +154,32 @@ const SLIDES: { dark?: boolean; body: ReactNode }[] = [
 // ---------------------------------------------------------------- page
 export default function PitchApp() {
   const [slide, setSlide] = useState(0);
-  const [style, setStyle] = useState<"pitch" | "coach" | null>(null);
+  const [style, setStyle] = useState<"pitch" | "coach" | "demo" | null>(null);
+  const [view, setView] = useState<"slides" | "portal">("slides");
+  const [portalPath, setPortalPath] = useState("/merchant");
+  const [scale, setScale] = useState(0.7);
+  const [doing, setDoing] = useState("");
+  const [note, setNote] = useState("");
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const driverRef = useRef(makeDriver({ frame: () => frameRef.current, onNavigate: (p) => { setPortalPath(p); setView("portal"); } }));
+  const signedIn = typeof window !== "undefined" && !!localStorage.getItem("myraa_sup");
+  useEffect(() => {
+    const el = boxRef.current; if (!el) return;
+    const ro = new ResizeObserver(() => setScale(el.clientWidth / 1440));
+    ro.observe(el); return () => ro.disconnect();
+  }, []);
+  const ACTION_LABEL: Record<string, string> = {
+    open_merchant_portal: "Opening the merchant portal", verify_payment: "Typing UTR & verifying the payment", register_complaint: "Registering the merchant's complaint",
+    open_dashboard: "Opening the supervisor console", file_with_bank_portal: "Filing on the legacy bank portal (Chrome window)", simulate_bank_credit: "Simulated bank event → monitor", show_merchant_notification: "Checking the merchant's notifications", open_customer_portal: "Opening the customer app",
+  };
+  const resetDemo = async () => {
+    let tok = ""; try { tok = JSON.parse(localStorage.getItem("myraa_sup") || "null")?.token || ""; } catch {}
+    if (!tok) { setNote("Sign in once at /dashboard (supervisor PIN) to reset demo data."); return; }
+    if (!confirm("Reset all demo cases to the starting state? (Chats are kept.)")) return;
+    const r = await fetch("/api/ops/reset", { method: "POST", headers: { "Content-Type": "application/json", "x-supervisor-token": tok } });
+    setNote(r.ok ? "Demo data reset — ready for a fresh live run." : "Reset failed — sign in again at /dashboard.");
+  };
   const [vState, setVState] = useState<LiveState>("disconnected");
   const [caption, setCaption] = useState<{ role: "user" | "model"; text: string } | null>(null);
   const [emotion, setEmotion] = useState<MyraaEmotion>("idle");
@@ -164,7 +190,7 @@ export default function PitchApp() {
 
   const go = (i: number, tellMyraa = false) => {
     const n = Math.max(0, Math.min(SLIDES.length - 1, i));
-    setSlide(n);
+    setSlide(n); setView("slides");
     if (tellMyraa) sessionRef.current?.sendJson({ type: "slide_changed", index: n });
   };
 
@@ -179,7 +205,7 @@ export default function PitchApp() {
   }, [slide]);
   useEffect(() => () => sessionRef.current?.disconnect(), []);
 
-  const start = async (st: "pitch" | "coach") => {
+  const start = async (st: "pitch" | "coach" | "demo") => {
     setErr(""); sessionRef.current?.disconnect();
     const s = new MyraaAudioSession({
       onStateChange: (x) => { setVState(x); if (x === "listening") setEmotion("idle"); },
@@ -191,14 +217,18 @@ export default function PitchApp() {
       onToolCall: (_n, _a, cb) => cb({ error: "client tools disabled" }),
       onError: (e) => { setErr(e); setStyle(null); },
       onEvent: (d) => {
-        if (d.type === "slide" && Number.isInteger(d.index)) setSlide(d.index);
+        if (d.type === "slide" && Number.isInteger(d.index)) { setSlide(d.index); setView("slides"); }
+        if (d.type === "demo" && d.id) {
+          setDoing(ACTION_LABEL[d.action] || d.action); setView("portal");
+          driverRef.current(d.action).then((result) => { setDoing(""); sessionRef.current?.sendJson({ type: "demo_result", id: d.id, result }); });
+        }
         if (d.type === "turnComplete" || d.type === "interrupted") lastRole.current = null;
       },
     });
     s.primeAudio();
     s.query = `?mode=pitch&style=${st}`;
     sessionRef.current = s;
-    setStyle(st); setSlide(0); setCaption(null);
+    setStyle(st); setSlide(0); setView("slides"); setCaption(null); setNote("");
     await s.connect();
   };
   const stop = () => { sessionRef.current?.disconnect(); sessionRef.current = null; setStyle(null); setVState("disconnected"); setCaption(null); };
@@ -222,7 +252,21 @@ export default function PitchApp() {
           <div className="flex items-center gap-1.5">{SLIDES.map((_, i) => <button key={i} aria-label={`Slide ${i + 1}`} onClick={() => go(i, true)} className={`h-2 rounded-full transition-all cursor-pointer ${i === slide ? "w-7 bg-blue-600" : "w-2 bg-blue-200 hover:bg-blue-300"}`} />)}</div>
         </div>
         <div className="flex-1 min-h-0 flex items-center justify-center">
-          <div className="w-full max-h-full aspect-video relative">
+          <div ref={boxRef} className="w-full max-h-full aspect-video relative">
+            {/* live portal (kept mounted so it stays warm between steps) */}
+            <div className={`absolute inset-0 rounded-3xl overflow-hidden bg-white ring-1 ring-blue-200 shadow-[0_30px_80px_-30px_rgba(29,78,216,.55)] transition-all duration-500 ${view === "portal" ? "opacity-100 scale-100 z-20" : "opacity-0 scale-95 pointer-events-none z-0"}`}>
+              <div className="h-9 flex items-center gap-2 px-3 bg-slate-100 border-b border-slate-200 text-xs text-slate-500">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-400" /><span className="w-2.5 h-2.5 rounded-full bg-amber-400" /><span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                <span className="ml-3 flex items-center gap-1.5 bg-white rounded-md px-2.5 py-0.5 ring-1 ring-slate-200"><Globe size={11} />localhost{portalPath}</span>
+                <span className="ml-auto flex items-center gap-1.5 text-rose-600 font-bold"><span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />LIVE PORTAL</span>
+              </div>
+              <iframe ref={frameRef} title="Live Myraa portal" src="about:blank" style={{ width: 1440, height: `calc((100% - 36px) / ${scale})`, transform: `scale(${scale})`, transformOrigin: "0 0" }} className="border-0 block" />
+              <AnimatePresence>{doing && (
+                <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 12 }} className="absolute bottom-4 left-1/2 -translate-x-1/2 btn-blue text-white text-sm font-semibold rounded-full px-4 py-2 shadow-xl flex items-center gap-2">
+                  <Loader2 size={14} className="animate-spin" />Myraa: {doing}…
+                </motion.div>)}
+              </AnimatePresence>
+            </div>
             <AnimatePresence mode="wait">
               <motion.div key={slide} initial={{ opacity: 0, x: 40, scale: 0.98 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={{ opacity: 0, x: -40, scale: 0.98 }} transition={{ duration: 0.35, ease: "easeOut" }}
                 className={`absolute inset-0 rounded-3xl p-[4%] overflow-hidden shadow-[0_30px_80px_-30px_rgba(29,78,216,.55)] ${S.dark ? "bg-[radial-gradient(ellipse_at_80%_40%,#2563eb_0%,#0b1530_60%)]" : "glass-strong"}`}>
@@ -259,9 +303,15 @@ export default function PitchApp() {
         <div className="mt-4 space-y-2.5">
           {!live ? (
             <>
-              <button onClick={() => start("pitch")} className="shine btn-blue w-full rounded-2xl py-3.5 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"><Presentation size={18} />Myraa, pitch to the judges</button>
+              <button onClick={() => start("demo")} className="shine btn-blue w-full rounded-2xl py-3.5 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"><MonitorPlay size={18} />Live demo — Myraa uses the portal</button>
+              <button onClick={() => start("pitch")} className="glass-strong w-full rounded-2xl py-3 font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-white transition"><Presentation size={18} className="text-blue-600" />Slides-only pitch</button>
               <button onClick={() => start("coach")} className="glass-strong w-full rounded-2xl py-3.5 font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-white transition"><GraduationCap size={18} className="text-blue-600" />Explain the project to me (coach mode)</button>
-              <p className="text-xs text-slate-500 text-center">She drives the slides herself. Speak any time to interrupt and ask a question.</p>
+              <p className="text-xs text-slate-500 text-center">She drives the slides and the portal herself. Speak any time to interrupt.</p>
+              <div className="flex items-center justify-center gap-3 text-xs">
+                {!signedIn && <a href="/dashboard" target="_blank" className="text-amber-700 underline">Sign in to the console first (for dashboard steps)</a>}
+                <button onClick={resetDemo} className="text-slate-500 hover:text-blue-600 flex items-center gap-1 cursor-pointer"><RotateCcw size={12} />Reset demo data</button>
+              </div>
+              {note && <div className="text-xs text-center text-blue-700">{note}</div>}
             </>
           ) : (
             <>

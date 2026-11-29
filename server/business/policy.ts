@@ -24,8 +24,39 @@ export interface PolicyConfig {
   tierOverrides: Record<string, RiskTier>;
 }
 
+const DEFAULT_POLICY: PolicyConfig = {
+  thresholds: {
+    autoReversalMax: 5000, autoCashbackMax: 0, autoGoodwillMax: 0, vipEscalateAbove: 10000,
+    minConfidence: 0.6, approvalTimeoutSec: 120, maxFailedAttempts: 3, maxVerifyFailures: 2,
+    angryStreakToEscalate: 2, repeatRefundWindowDays: 30, tatAtRiskHours: 6,
+  },
+  keywords: {
+    fraud: ["scam", "fraud", "hacked", "hack", "unknown transaction", "maine nahi kiya", "maine kuch nahi kiya", "unauthorised", "unauthorized", "dhokha"],
+    legal: ["consumer court", "consumer forum", "court", "lawyer", "vakeel", "legal notice", "complaint to rbi", "rbi complaint", "ombudsman", "police complaint", "fir darj", "fir file", "file an fir", "police fir", "fir karunga", "fir karungi", "f.i.r"],
+    humanRequest: ["talk to a human", "speak to a human", "real person", "human agent", "agent se baat", "insaan se baat", "manager se baat", "supervisor se baat", "talk to a manager", "talk to your manager", "customer care executive", "kisi aur se baat", "kisi insaan se"],
+    scamCoaching: ["anydesk", "teamviewer", "screen share app", "otp batao", "otp maang", "bola otp", "kyc expire", "link pe click", "remote app", "refund ke liye otp"],
+    distress: ["please help", "bahut pareshan", "ro raha", "ro rahi", "mar jaunga", "kuch samajh nahi", "confused", "bahut dar"],
+    angry: ["worst", "bakwas", "chor", "cheat", "ridiculous", "useless", "bekaar", "pagal", "shame"],
+  },
+  vipCustomerIds: ["C1004"],
+  dndPhones: ["9833344455"],
+  tierOverrides: {},
+  tat: {
+    P2M_FAILED_DEBIT: { label: "Failed merchant (P2M) payment, payer debited", expectedHours: 24, escalateAfterHours: 24, source: "DEMO CONFIG" },
+    P2P_FAILED_DEBIT: { label: "Failed person-to-person payment, payer debited", expectedHours: 24, escalateAfterHours: 24, source: "DEMO CONFIG" },
+    BILL_FAILED_DEBIT: { label: "Failed bill payment, payer debited", expectedHours: 24, escalateAfterHours: 24, source: "DEMO CONFIG" },
+    RECHARGE_FAILED_DEBIT: { label: "Failed recharge, payer debited", expectedHours: 24, escalateAfterHours: 24, source: "DEMO CONFIG" },
+    PENDING: { label: "Transaction not yet final", expectedHours: null, followUpMinutes: 30, escalateAfterHours: 48, source: "DEMO CONFIG" },
+    MERCHANT_MISSING_CREDIT: { label: "Sender shows success, merchant credit not found", expectedHours: 72, escalateAfterHours: 72, source: "DEMO CONFIG" },
+  },
+  monitor: { baseIntervalSec: 5, maxIntervalSec: 60, backoffFactor: 1.5, maxAttempts: 400, tickMs: 2000 },
+};
+
 const CONFIG_PATH = path.join(process.cwd(), "policy.config.json");
-export let config: PolicyConfig = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+export let config: PolicyConfig = (() => {
+  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); }
+  catch { return DEFAULT_POLICY; }
+})();
 
 let onConfigChange: (c: PolicyConfig) => void = () => {};
 let lastWritten = "";
@@ -42,7 +73,9 @@ function reload() {
     console.error("[Policy] invalid policy.config.json, keeping previous:", e.message);
   }
 }
-fs.watchFile(CONFIG_PATH, { interval: 1000 }, reload).unref?.();
+if (!process.env.VERCEL && fs.existsSync(CONFIG_PATH)) {
+  fs.watchFile(CONFIG_PATH, { interval: 1000 }, reload).unref?.();
+}
 
 /** Humans edit thresholds/lists from the console; written to the config file. */
 export function updateConfig(patch: Partial<PolicyConfig>) {
@@ -61,7 +94,7 @@ export function updateConfig(patch: Partial<PolicyConfig>) {
     if (typeof v !== "number" || !isFinite(v) || v < 0) throw new Error(`Invalid threshold ${k}`);
   }
   lastWritten = JSON.stringify(next, null, 2) + "\n";
-  fs.writeFileSync(CONFIG_PATH, lastWritten);
+  try { fs.writeFileSync(CONFIG_PATH, lastWritten); } catch {}
   config = next;
   return config;
 }

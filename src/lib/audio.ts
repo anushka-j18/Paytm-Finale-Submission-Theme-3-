@@ -490,7 +490,7 @@ export class MyraaAudioSession {
             return;
           }
 
-          if (["session", "action", "thinking", "portal", "human_joined", "agent_message", "conv_sync", "transcription_replace", "slide"].includes(data.type)) {
+          if (["session", "action", "thinking", "portal", "human_joined", "agent_message", "conv_sync", "transcription_replace", "slide", "demo"].includes(data.type)) {
             this.onEvent?.(data);
             return;
           }

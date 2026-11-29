@@ -14,6 +14,7 @@ import { sessionCtxs } from "./tools";
 import { fileDisputeOnPortal } from "./portalBot";
 import { monitorTick } from "./monitor";
 import { createConversation, getConversation, sendChatMessage, conversationList, appendMessage, chatSessionId, ensureChatCtx, conversationForSession, setConversationLanguage } from "./conversations";
+import { flushNow, ensureConversationLoaded } from "./persist";
 
 const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 
@@ -51,40 +52,47 @@ export function registerRoutes(app: express.Express, opts: { requireSupervisor: 
 
   // ---------------- conversations (chat + voice share one history)
   r.get("/conversations", (_q, res) => res.json(conversationList()));
-  r.post("/conversations", (req, res) => {
+  r.post("/conversations", async (req, res) => {
     const role = ["merchant", "customer"].includes(req.body?.role) ? req.body.role : "general";
     const accountId = role === "merchant" ? (db.merchants.find((m) => m.id === req.body?.accountId)?.id || "M2001") : role === "customer" ? (db.customers.find((c) => c.id === req.body?.accountId)?.id || "C1001") : undefined;
     const c = createConversation({ role, accountId });
     if (typeof req.body?.language === "string" && req.body.language.trim()) setConversationLanguage(c.id, req.body.language.trim());
+    if (process.env.VERCEL) await flushNow();
     res.json(c);
   });
-  r.get("/conversations/:id", (req, res) => {
+  r.get("/conversations/:id", async (req, res) => {
+    await ensureConversationLoaded(req.params.id);
     const c = getConversation(req.params.id);
     if (!c) return res.status(404).json({ error: "not found" });
     const info = ops.sessions.get(chatSessionId(c.id));
     res.json({ ...c, chatSessionId: chatSessionId(c.id), humanJoined: !!info?.humanJoined, thinking: false });
   });
-  r.patch("/conversations/:id", (req, res) => {
+  r.patch("/conversations/:id", async (req, res) => {
+    await ensureConversationLoaded(req.params.id);
     const c = getConversation(req.params.id);
     if (!c) return res.status(404).json({ error: "not found" });
     if (typeof req.body?.title === "string" && req.body.title.trim()) c.title = req.body.title.trim().slice(0, 60);
     if (typeof req.body?.pinned === "boolean") c.pinned = req.body.pinned;
     if (typeof req.body?.language === "string") setConversationLanguage(c.id, req.body.language.trim());
     pushSnapshot();
+    if (process.env.VERCEL) await flushNow();
     res.json(c);
   });
-  r.delete("/conversations/:id", (req, res) => {
+  r.delete("/conversations/:id", async (req, res) => {
     const i = db.conversations.findIndex((c) => c.id === req.params.id);
     if (i >= 0) db.conversations.splice(i, 1);
     pushSnapshot();
+    if (process.env.VERCEL) await flushNow();
     res.json({ ok: true });
   });
   r.post("/conversations/:id/messages", async (req, res) => {
+    await ensureConversationLoaded(req.params.id);
     const c = getConversation(req.params.id);
     const text = String(req.body?.text || "").trim();
     const evidenceIds = Array.isArray(req.body?.evidenceIds) ? req.body.evidenceIds.map(String).filter(Boolean) : [];
     if (!c || (!text && evidenceIds.length === 0)) return res.status(400).json({ error: "bad request" });
     await sendChatMessage(c, text, evidenceIds);
+    if (process.env.VERCEL) await flushNow();
     res.json(c);
   });
 
@@ -174,6 +182,7 @@ export function registerRoutes(app: express.Express, opts: { requireSupervisor: 
       }
       const ev = saveEvidence({ kind: ownerKind, id: b.ownerId }, { base64: b.base64, mime: b.mime, note: b.note, extracted });
       // Hand the (unverified) extraction to a live Myraa conversation, unless the caller defers sending until the user submits.
+      if (b.conversationId) await ensureConversationLoaded(b.conversationId);
       const conv = b.conversationId ? getConversation(b.conversationId) : b.sessionId ? conversationForSession(b.sessionId) : undefined;
       if (!b.deferMessage) {
         if (conv) appendMessage(conv, { role: "user", text: `📎 Uploaded a payment screenshot${extracted?.utr ? ` (shows UTR ${extracted.utr}${extracted.amount ? `, ₹${extracted.amount}` : ""} — unverified)` : ""}`, channel: b.sessionId && !b.sessionId.startsWith("CHAT-") ? "voice" : "chat", evidenceUrl: ev.fileName ? `/api/evidence/${ev.id}/file` : undefined });
@@ -188,6 +197,7 @@ export function registerRoutes(app: express.Express, opts: { requireSupervisor: 
         const ctx = ensureChatCtx(conv);
         if (!ctx.evidenceIds.includes(ev.id)) ctx.evidenceIds.push(ev.id);
       }
+      if (process.env.VERCEL) await flushNow();
       res.json({ evidence: ev, extracted, note: "Extracted details are unverified input and are always cross-checked against backend records." });
     } catch (e: any) { res.status(400).json({ error: e.message }); }
   });

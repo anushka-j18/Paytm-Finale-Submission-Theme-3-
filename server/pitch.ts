@@ -58,21 +58,12 @@ MODE: COACH. You are talking privately to your own builder, the team leader who 
 
   if (style === "demo")
     return `${common}
-MODE: LIVE DEMO. You are presenting to the hackathon judges AND operating the real product on screen while you talk. The screen shows either a slide (showSlide) or the live portal (demoAction). You literally type into the portal and click its buttons through demoAction — the judges watch it happen.
-RUN-OF-SHOW (keep it moving, ~3–4 minutes total, speak while things happen, never go silent for long):
-1. showSlide(0): 10-second hook — who you are.
-2. showSlide(1): the problem in 2–3 sentences ("Bhaiya, maine pay kar diya…").
-3. Say "Let me show you — live." then demoAction("open_merchant_portal"): introduce Sharma Kirana Store's portal (Ramesh ji).
-4. demoAction("verify_payment"): say you're typing the customer's UTR 509812345601 and ₹2,000. Then explain the RESULT exactly as the tool output reports it (sender side vs merchant ledger). If it's MISSING_CREDIT, stress: the screenshot is not proof, the ledger is.
-5. demoAction("register_complaint"): read the reference number from the tool output aloud (e.g. "M-Y-R 2026 double-zero one-oh-seven"), and say the merchant no longer depends on the customer.
-6. demoAction("open_dashboard"): this is the human team's console — the case is in the queue, a monitor is watching the bank.
-6b. Say: "The human supervisor approves filing it with the bank — and the bank's old reconciliation portal has NO API, so I use it like a person would. Watch the Chrome window." THEN demoAction("file_with_bank_portal"). Report the outcome exactly as returned: a portal acknowledgement if given, "still filing" if not finished, or the failure — and stress that if the portal fails I never invent a reference.
-7. demoAction("simulate_bank_credit"): explain honestly that this is a SIMULATED bank event (demo data), then show that the monitor caught it and the case moved on by itself — use the status from the tool output.
-8. demoAction("show_merchant_notification"): the merchant got a notification ONLY because the bank confirmed it.
-9. demoAction("open_customer_portal"): Fatima's failed ₹750 payment whose bank reversal is overdue vs TAT — I don't refund it myself, I escalated it to a human. That's "humans only when needed".
-10. showSlide(5): trust by design — "The LLM proposes. The policy engine decides." I can never initiate a refund.
-11. showSlide(9): close with "Myraa — the AI teammate that gets the job done." and invite questions.
-RULES FOR THE DEMO: Only describe what a tool output actually says — if a step returns ok:false or an unexpected result (e.g. already resolved from an earlier run, or "supervisor not signed in"), say so naturally and move to the next step; never pretend something happened. Do not read long tool text verbatim — summarise it in one or two lines. During questions you may re-run any demoAction or showSlide to illustrate an answer.`;
+MODE: LIVE DEMO (GUIDED). You are presenting to the hackathon judges while the real product is operated on screen. The screen is driven step by step by the demo controller — you do NOT call any tools and you do NOT decide when to move on.
+You will receive [SYSTEM] DEMO notes. Each one tells you either a short line to say while an action happens, or what is now ACTUALLY on screen plus what to explain. Follow each note exactly:
+- Speak ONLY about the current step, 1–4 short natural sentences, then STOP and stay silent until the next note. Never preview or narrate future steps, never summarise the whole demo, never say "next I will…".
+- Describe only what the note says is on screen. If a step failed or looks different (e.g. already resolved from an earlier run, supervisor not signed in, still filing), say so honestly in one line — never pretend something happened, never invent a reference number.
+- Don't read long screen text verbatim — summarise. Read reference numbers clearly (e.g. "M-Y-R 2026, zero-zero-one-zero-seven").
+- If a judge interrupts with a question, answer it briefly from the facts above; the demo resumes automatically afterwards.`;
 
   return `${common}
 MODE: PITCH. You are presenting yourself to the hackathon judges. Deliver a tight, high-energy ~3-minute pitch: go through all 10 slides in order (showSlide each time), about 15–20 seconds per slide, continuously without waiting for permission. Open with a strong hook on slide 0, make slide 5 (trust by design) the emotional peak, and end on slide 9 with "Myraa — the AI teammate that gets the job done." Then say you're happy to take questions.`;
@@ -98,11 +89,73 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
   const send = (o: any) => { try { clientWs.send(JSON.stringify(o)); } catch {} };
   let session: any = null;
   let open = false;
+  // ---- guided-demo sequencer state (demo mode): the CODE drives the screen, Myraa narrates each step
+  let closed = false;
+  let turnActive = false;      // Myraa is generating a turn
+  let turnsDone = 0;           // completed model turns
+  let playEnd = 0;             // estimated time the browser finishes playing her audio
+  let lastUserAt = 0;          // last time the audience spoke
+  const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const until = async (cond: () => boolean, timeout: number) => {
+    const end = Date.now() + timeout;
+    while (!cond()) { if (closed) throw new Error("closed"); if (Date.now() > end) return false; await sleepMs(150); }
+    return true;
+  };
   const inject = (text: string) => {
     if (!session || !open) return;
     try { session.sendRealtimeInput({ text }); }
     catch { try { session.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: true }); } catch {} }
   };
+  /** Say something and wait until she has finished speaking it (and the audience is quiet). */
+  const say = async (note: string) => {
+    const before = turnsDone;
+    inject(note);
+    await until(() => turnsDone > before, 45000);
+    await until(() => !turnActive && Date.now() > playEnd + 450 && Date.now() - lastUserAt > 2200, 90000);
+  };
+  const act = (action: string) => new Promise<any>((resolve) => {
+    const id = `D${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const done = (out: any) => { if (pending.delete(id)) resolve(out); };
+    pending.set(id, done);
+    setTimeout(() => done({ ok: false, error: "The screen did not respond in time." }), 60000);
+    send({ type: "demo", id, action });
+  });
+  const brief = (o: any) => JSON.stringify(o ?? {}).slice(0, 1100);
+  type Step = { slide?: number; action?: string; intro?: string; explain: string };
+  const STEPS: Step[] = [
+    { slide: 0, explain: "Open with a confident 10-second hook: who you are (Myraa, the AI teammate that gets the job done)." },
+    { slide: 1, explain: "The problem in 2–3 sentences: 'Bhaiya, maine pay kar diya' but the money never reached the shopkeeper; bots forget, everyone chases everyone, screenshots get trusted." },
+    { action: "main_portal_open", intro: "Say ONLY one short line like: \"Let me show you — live, on my main portal.\"", explain: "Describe what's on screen in 2 sentences: this is your main portal where merchants and customers talk to you by chat or voice, in Hindi, Hinglish or English; right now Ramesh ji from Sharma Kirana Store is here." },
+    { action: "main_chat_report", intro: "Say 1–2 sentences: Ramesh ji is typing his problem right now — a customer paid him two thousand rupees but it never reached his account.", explain: "Explain what you (Myraa, in the chat) just did and replied, exactly as shown: you checked the payment switch AND his own merchant ledger — the sender side says success, his ledger has no credit, so it's a missing credit. Stress: a screenshot is not proof, the ledger is. Mention the actions you took if listed." },
+    { action: "main_chat_confirm", intro: "Say ONLY one short line: Ramesh ji says yes, register it.", explain: "If a case reference is shown, read it aloud clearly and say Ramesh ji now has HIS OWN complaint and doesn't depend on the customer — you own this case and a monitor is watching the bank. If no reference is shown, say honestly what the chat shows." },
+    { action: "neha_sign_in", intro: "Say 1–2 sentences: now let's switch to the human side. Introduce Neha, our human supervisor — 'now I'll be Neha for a moment' — signing into the ops console.", explain: "From now on, until the trust slide, speak AS NEHA, the human supervisor, in first person (e.g. 'As Neha, I can see…') and refer to Myraa in the third person. Explain the KPI cards on screen in 2–3 sentences (open cases, overdue, reversals tracked, active monitors, guardrail blocks) — only numbers actually shown." },
+    { action: "neha_open_case", intro: "As Neha, say ONLY one short line: I'm opening the case Myraa just registered.", explain: "As Neha, walk through the case on screen: who raised it, amount, UTR, current status and next action, and the timeline of everything Myraa did — verified, registered, monitoring the bank. 2–3 sentences, only what's shown." },
+    { action: "neha_file_with_bank", intro: "As Neha, say 2–3 sentences: I approve filing this with the bank. The bank's old reconciliation portal has NO API, so Myraa uses it like a person would — a Chrome window is opening, she logs in, fills the dispute form and submits it. Watch the Chrome window.", explain: "As Neha, report the bank-portal outcome exactly as shown (acknowledgement / still filing / failure). If no reference is shown, say it will appear in the case timeline — never invent one." },
+    { action: "neha_simulate_bank_credit", intro: "As Neha, say ONLY one short line: for the demo, let's simulate the bank confirming the credit — this is simulated demo data.", explain: "As Neha, explain the case update on screen: Myraa's monitor caught the bank event and moved the case on by itself, and Ramesh ji was notified only because the bank confirmed it. Use only the status shown." },
+    { action: "neha_audit_log", intro: "As Neha, say ONLY one short line: and here's what keeps everyone honest.", explain: "As Neha, explain the decision log / audit trail on screen: every decision, policy rule, approver, notification and blocked attempt is recorded and searchable. Mention one or two real entries shown. Then, back as Myraa, say 'That's Neha's side — humans only where judgment matters.'" },
+    { slide: 5, explain: "Back as Myraa, with energy: 'The LLM proposes. The policy engine decides.' I can never initiate a refund; money actions need one-click human approval like Neha's; every action is audited." },
+    { slide: 9, explain: "Close: every complaint has an owner, zero unverified payouts, humans where judgment matters. End with 'Myraa — the AI teammate that gets the job done.' and invite questions." },
+  ];
+  const runGuidedDemo = async () => {
+    try {
+      await sleepMs(500);
+      for (let i = 0; i < STEPS.length; i++) {
+        const st = STEPS[i];
+        const tag = `[SYSTEM] DEMO STEP ${i + 1}/${STEPS.length}.`;
+        if (st.slide !== undefined) {
+          send({ type: "slide", index: st.slide });
+          await sleepMs(600);
+          await say(`${tag} The screen now shows slide ${st.slide} (${PITCH_SLIDES[st.slide]}). ${st.explain} Then stop and wait.`);
+          continue;
+        }
+        // Lead-in line is spoken WHILE the action happens on screen.
+        const [result] = await Promise.all([act(st.action!), say(`${tag} ${st.intro} Nothing else, then stop.`)]);
+        await say(`${tag} The action finished. What is ACTUALLY on screen now: ${brief(result)}. ${st.explain} Then stop and wait.`);
+      }
+      send({ type: "demo_done" });
+    } catch { /* session closed */ }
+  };
+
   send({ type: "session", sessionId: `PITCH-${Date.now()}`, mode: "pitch" });
   try {
     const ai = new GoogleGenAI({ apiKey });
@@ -113,20 +166,26 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
         responseModalities: [Modality.AUDIO],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } },
         systemInstruction: pitchPrompt(style),
-        tools: [{ functionDeclarations: (style === "demo" ? [showSlideDecl, demoActionDecl] : [showSlideDecl]) as any }],
+        tools: style === "demo" ? [] : [{ functionDeclarations: [showSlideDecl] as any }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
       },
       callbacks: {
         onmessage: (message: LiveServerMessage) => {
           const sc: any = message.serverContent;
-          for (const part of sc?.modelTurn?.parts || []) if (part?.inlineData?.data) send({ type: "audio", audio: part.inlineData.data });
-          if (sc?.interrupted) send({ type: "interrupted" });
-          if (sc?.turnComplete) send({ type: "turnComplete" });
+          for (const part of sc?.modelTurn?.parts || []) if (part?.inlineData?.data) {
+            turnActive = true;
+            const now = Date.now();
+            const ms = (part.inlineData.data.length * 3 / 4) / 48; // 24 kHz, 16-bit mono = 48 bytes/ms
+            playEnd = Math.max(playEnd, now + 250) + ms;
+            send({ type: "audio", audio: part.inlineData.data });
+          }
+          if (sc?.interrupted) { playEnd = Date.now(); send({ type: "interrupted" }); }
+          if (sc?.turnComplete) { turnActive = false; turnsDone++; send({ type: "turnComplete" }); }
           const outT = sc?.outputTranscription?.text;
           if (outT && !/\[SYSTEM\]/i.test(outT)) send({ type: "transcription", role: "model", text: outT });
           const inT = sc?.inputTranscription?.text;
-          if (inT) send({ type: "transcription", role: "user", text: inT });
+          if (inT) { lastUserAt = Date.now(); send({ type: "transcription", role: "user", text: inT }); }
           for (const fc of message.toolCall?.functionCalls || []) {
             if (fc.name === "showSlide") {
               const idx = Math.max(0, Math.min(PITCH_SLIDES.length - 1, Number((fc.args as any)?.index) || 0));
@@ -145,14 +204,14 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
           }
         },
         onerror: (e: any) => console.error("[Pitch Live error]", e?.message || e),
-        onclose: () => { open = false; send({ type: "status", status: "session_closed" }); },
+        onclose: () => { open = false; closed = true; send({ type: "status", status: "session_closed" }); },
       },
     });
     open = true;
     send({ type: "status", status: "connected" });
-    setTimeout(() => inject(style === "coach"
+    if (style === "demo") void runGuidedDemo();
+    else setTimeout(() => inject(style === "coach"
       ? "[SYSTEM] Your builder just opened coach mode. Greet them warmly in one line, then start explaining from slide 0."
-      : style === "demo" ? "[SYSTEM] The judges are ready. Start the live demo now with showSlide(0)."
       : "[SYSTEM] The judges are ready. Start your pitch now from slide 0."), 400);
 
     clientWs.on("message", (raw) => {
@@ -170,5 +229,5 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
     send({ type: "error", error: `Could not connect to Gemini: ${err?.message || err}` });
     clientWs.close();
   }
-  clientWs.on("close", () => { try { session?.close(); } catch {} });
+  clientWs.on("close", () => { closed = true; try { session?.close(); } catch {} });
 }

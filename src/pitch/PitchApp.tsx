@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { MyraaAudioSession, type LiveState } from "../lib/audio";
 import { makeDriver } from "./portalDriver";
+import { makeStageDriver } from "./stageDriver";
 import { MyraaCoreVisualizer, type MyraaEmotion } from "../components/MyraaCoreVisualizer";
 
 // ---------------------------------------------------------------- slide building blocks
@@ -162,7 +163,12 @@ export default function PitchApp() {
   const [note, setNote] = useState("");
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
-  const driverRef = useRef(makeDriver({ frame: () => frameRef.current, onNavigate: (p) => { setPortalPath(p); setView("portal"); } }));
+  const driverRef = useRef<(action: string) => Promise<any>>(null as any);
+  if (!driverRef.current) {
+    const host = { frame: () => frameRef.current, onNavigate: (p: string) => { setPortalPath(p); setView("portal"); } };
+    const portal = makeDriver(host), stage = makeStageDriver(host);
+    driverRef.current = (a: string) => (stage.has(a) ? stage.run(a) : portal(a));
+  }
   const signedIn = typeof window !== "undefined" && !!localStorage.getItem("myraa_sup");
   useEffect(() => {
     const el = boxRef.current; if (!el) return;
@@ -172,6 +178,8 @@ export default function PitchApp() {
   const ACTION_LABEL: Record<string, string> = {
     open_merchant_portal: "Opening the merchant portal", verify_payment: "Typing UTR & verifying the payment", register_complaint: "Registering the merchant's complaint",
     open_dashboard: "Opening the supervisor console", file_with_bank_portal: "Filing on the legacy bank portal (Chrome window)", simulate_bank_credit: "Simulated bank event → monitor", show_merchant_notification: "Checking the merchant's notifications", open_customer_portal: "Opening the customer app",
+    main_portal_open: "Opening Myraa's main portal", main_chat_report: "Ramesh ji is typing his complaint…", main_chat_confirm: "Ramesh ji confirms — registering the case",
+    neha_sign_in: "Neha (supervisor) signing in", neha_open_case: "Neha opens the case", neha_file_with_bank: "Neha approves → filing on the legacy bank portal (Chrome)", neha_simulate_bank_credit: "Simulated bank confirmation → monitor", neha_audit_log: "Neha checks the audit trail",
   };
   const resetDemo = async () => {
     let tok = ""; try { tok = JSON.parse(localStorage.getItem("myraa_sup") || "null")?.token || ""; } catch {}
@@ -294,8 +302,8 @@ export default function PitchApp() {
           </div>
           <AnimatePresence>{caption?.text && (
             <motion.div key={caption.role} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-              className={`absolute left-3 right-3 bottom-3 max-h-[38%] overflow-y-auto rounded-2xl px-4 py-3 text-sm leading-relaxed ${caption.role === "model" ? "glass-blue text-white" : "glass-strong text-ink"}`}>
-              <div className="text-[10px] uppercase tracking-wider opacity-70 mb-0.5">{caption.role === "model" ? "Myraa" : "You"}</div>{caption.text.slice(-420)}
+              className={`absolute z-20 left-3 right-3 bottom-3 max-h-[34%] overflow-hidden rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xl backdrop-blur-md ${caption.role === "model" ? "bg-gradient-to-br from-[#1d4ed8]/95 to-[#0ea5e9]/90 text-white" : "bg-white/95 text-ink ring-1 ring-blue-100"}`}>
+              <div className="text-[10px] uppercase tracking-wider opacity-70 mb-0.5">{caption.role === "model" ? "Myraa" : "You"}</div>{caption.text.length > 260 ? "…" + caption.text.slice(-260).replace(/^\S*\s/, "") : caption.text}
             </motion.div>)}
           </AnimatePresence>
         </div>

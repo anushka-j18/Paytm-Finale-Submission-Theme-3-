@@ -41,8 +41,8 @@ export function evidenceFilePath(id: string) {
   return fs.existsSync(p) ? { path: p, mime: e.mime || "image/jpeg" } : null;
 }
 
-const PRIMARY_VISION_MODEL = () => process.env.TEXT_MODEL || "gemini-3.5-flash";
-const FALLBACK_VISION_MODEL = "gemini-2.5-flash";
+const PRIMARY_VISION_MODEL = () => process.env.VISION_MODEL || "gemini-2.5-flash";
+const FALLBACK_VISION_MODEL = "gemini-2.5-flash-lite";
 
 /** Vision extraction with Gemini (with timeout + fallback model). Returns UNVERIFIED fields. */
 export async function extractPaymentDetails(base64: string, mime: string): Promise<{ ok: boolean; extracted?: Evidence["extracted"]; error?: string }> {

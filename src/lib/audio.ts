@@ -125,6 +125,8 @@ export class MyraaAudioSession {
   private fallbackPendingText = "";
   private fallbackSubmitTimer: any = null;
   private fallbackBusy = false;
+  private fallbackQueue: string[] = [];
+  private fallbackSpeakTimer: any = null;
 
   constructor(handlers: {
     onStateChange: (state: LiveState) => void;
@@ -231,7 +233,7 @@ export class MyraaAudioSession {
           clearTimeout(this.fallbackSubmitTimer);
           this.fallbackSubmitTimer = setTimeout(() => {
             const pending = this.fallbackPendingText.trim();
-            if (pending && !this.fallbackBusy) {
+            if (pending) {
               this.fallbackPendingText = "";
               this.resetSpeechTurn();
               void this.runFallbackTurn(pending);
@@ -317,10 +319,15 @@ export class MyraaAudioSession {
   }
 
   private async runFallbackTurn(userText: string) {
-    if (!this.onFallbackTurn || !userText.trim() || this.fallbackBusy) return;
+    const clean = userText.trim();
+    if (!this.onFallbackTurn || !clean) return;
+    if (this.fallbackBusy) {
+      this.fallbackQueue.push(clean);
+      return;
+    }
     this.fallbackBusy = true;
     try {
-      const out = await this.onFallbackTurn(userText.trim());
+      const out = await this.onFallbackTurn(clean);
       if (!this.isActivated || !out?.reply) return;
       this.onTranscription("model", out.reply);
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -328,26 +335,29 @@ export class MyraaAudioSession {
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(out.reply);
           u.lang = this.recognitionLang || (/[\u0900-\u097F]/.test(out.reply) ? "hi-IN" : /[\u0A80-\u0AFF]/.test(out.reply) ? "gu-IN" : "en-IN");
+          const finish = () => {
+            clearTimeout(this.fallbackSpeakTimer);
+            if (this.isActivated) {
+              this.setState("listening");
+              this.onEvent?.({ type: "turnComplete" });
+            }
+          };
           u.onstart = () => { if (this.isActivated) this.setState("speaking"); };
-          u.onend = () => {
-            if (this.isActivated) {
-              this.setState("listening");
-              this.onEvent?.({ type: "turnComplete" });
-            }
-          };
-          u.onerror = () => {
-            if (this.isActivated) {
-              this.setState("listening");
-              this.onEvent?.({ type: "turnComplete" });
-            }
-          };
+          u.onend = finish;
+          u.onerror = finish;
+          this.setState("speaking");
           window.speechSynthesis.speak(u);
+          try { window.speechSynthesis.resume(); } catch {}
+          clearTimeout(this.fallbackSpeakTimer);
+          this.fallbackSpeakTimer = setTimeout(finish, Math.max(4000, out.reply.length * 85));
         } catch {
           this.setState("listening");
         }
       }
     } finally {
       this.fallbackBusy = false;
+      const next = this.fallbackQueue.shift();
+      if (next && this.isActivated) void this.runFallbackTurn(next);
     }
   }
 
@@ -695,6 +705,8 @@ export class MyraaAudioSession {
     this.isActivated = false;
     this.fallbackMode = false;
     clearTimeout(this.fallbackSubmitTimer);
+    clearTimeout(this.fallbackSpeakTimer);
+    this.fallbackQueue = [];
     try { if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
     this.stopSpeechRecognition();
     this.setState("disconnected");

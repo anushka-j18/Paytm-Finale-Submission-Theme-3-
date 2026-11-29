@@ -12,16 +12,16 @@ import { toolDeclarations, executeTool, SessionCtx, sessionCtxs, autoEscalate } 
 import { inboundPrompt, merchantPrompt, customerPrompt } from "./prompt";
 import { detectSecretSharing, detectTriggers, detectUserLanguage, quickSentiment } from "./policy";
 
-const CHAT_MODEL = () => process.env.CHAT_MODEL || process.env.TEXT_MODEL || "gemini-3.5-flash";
-const FALLBACK_MODEL = "gemini-2.5-flash";
+const CHAT_MODEL = () => process.env.CHAT_MODEL || "gemini-2.5-flash";
+const FALLBACK_MODEL = "gemini-2.5-flash-lite";
 
-/** Fast text generation: no extended thinking, 25s cap, then a faster fallback model. */
+/** Fast text generation: no extended thinking, 12s cap, then a faster fallback model. */
 async function generate(ai: GoogleGenAI, contents: any[], config: any) {
   const call = (model: string, extra: any) => ai.models.generateContent({ model, contents, config: { ...config, ...extra } });
   try {
     return await Promise.race([
       call(CHAT_MODEL(), { thinkingConfig: { thinkingBudget: 0 } }),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 25000)),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 12000)),
     ]);
   } catch (e: any) {
     console.warn(`[Chat] ${CHAT_MODEL()} ${e.message} — falling back to ${FALLBACK_MODEL}`);
@@ -120,6 +120,7 @@ export function systemPromptFor(c: Conversation) {
 
 // ---------------------------------------------------------------- text chat engine
 const busy = new Set<string>();
+const pendingRerun = new Set<string>();
 
 export function ensureChatCtx(c: Conversation): SessionCtx { return ctxFor(c); }
 function ctxFor(c: Conversation): SessionCtx {
@@ -169,7 +170,10 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
   const ctx = ctxFor(c);
   const sid = ctx.sessionId;
   if (opts.asSystem && userText) appendMessage(c, { role: "system", text: userText.replace(/^\[SYSTEM\]\s*/, ""), channel: "chat" });
-  if (busy.has(c.id)) return; // a turn is running; it will see the new message in history next time
+  if (busy.has(c.id)) {
+    pendingRerun.add(c.id);
+    return;
+  }
   busy.add(c.id);
   const info = ops.sessions.get(sid);
   try {
@@ -187,7 +191,9 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
       const calls = r.functionCalls || [];
       if (!calls.length) {
         // Platform notes and action logs are shown by the UI — never echoed in Myraa's words.
-        const text = (r.text || "").split(/\n?\s*\[(SYSTEM|Myraa)\]/)[0].replace(/\(action I took:[^)]*\)/g, "").trim();
+        const rawText = (r.text || "").trim();
+        const cleaned = rawText.split(/\n?\s*\[(SYSTEM|Myraa)\]/)[0].replace(/\(action I took:[^)]*\)/g, "").trim();
+        const text = cleaned || rawText;
         if (text) { appendMessage(c, { role: "myraa", text, channel: "chat" }); info?.transcript.push({ role: "myraa", text, at: now() }); }
         break;
       }
@@ -216,6 +222,9 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
   } finally {
     busy.delete(c.id);
     pushSnapshot();
+    if (pendingRerun.delete(c.id)) {
+      await respond(c, null);
+    }
   }
 }
 

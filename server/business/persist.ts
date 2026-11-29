@@ -104,7 +104,14 @@ export async function initPersistence() {
   const url = process.env.DATABASE_URL;
   if (!url) { console.log("[DB] DATABASE_URL not set — running in memory"); return; }
   try {
-    pool = new pg.Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 3, connectionTimeoutMillis: 10000 });
+    pool = new pg.Pool({
+      connectionString: url,
+      ssl: { rejectUnauthorized: false },
+      max: process.env.VERCEL ? 2 : 3,
+      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: process.env.VERCEL ? 5000 : 30000,
+      allowExitOnIdle: !!process.env.VERCEL,
+    });
     pool.on("error", (e) => { storage.error = e.message; });
     for (const [name, t] of Object.entries(TABLES)) {
       await pool.query(`create table if not exists ${PREFIX}${name} (id text primary key, ${t.ddl}, data jsonb not null, updated_at timestamptz default now())`);
@@ -161,6 +168,24 @@ export function schedulePersist() {
   if (!pool) return;
   if (timer) return;
   timer = setTimeout(() => { timer = null; void flush(); }, 700);
+}
+
+/** Immediate flush for serverless requests before the HTTP response finishes. */
+export async function flushNow() {
+  if (!pool) return;
+  if (timer) { clearTimeout(timer); timer = null; }
+  await flush();
+}
+
+/** Reloads a single conversation from Postgres if missing in this warm container. */
+export async function ensureConversationLoaded(id: string) {
+  if (!pool || db.conversations.some((c) => c.id === id)) return;
+  try {
+    const { rows } = await pool.query(`select data from ${PREFIX}conversations where id = $1`, [id]);
+    if (rows[0]?.data) db.conversations.push(rows[0].data);
+  } catch (e: any) {
+    storage.error = e.message;
+  }
 }
 
 async function flush() {

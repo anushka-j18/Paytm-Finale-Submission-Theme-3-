@@ -49,13 +49,28 @@ export async function createBackendApp(opts: { baseUrl?: string; serverless?: bo
     logEvent({ kind: "system", title: "⚙️ Policy config changed", detail: "Thresholds / lists reloaded — new calls use the new rules" });
   });
 
-  app.get("/api/health", (_req, res) => {
+  app.get("/api/health", async (req, res) => {
+    const rawKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+    let geminiLiveCheck: any = undefined;
+    if (req.query.probe === "1") {
+      if (!rawKey) geminiLiveCheck = { ok: false, error: "GEMINI_API_KEY missing" };
+      else {
+        try {
+          const ai = new GoogleGenAI({ apiKey: rawKey });
+          const r = await ai.models.generateContent({ model: "gemini-2.5-flash", contents: "hi", config: { thinkingConfig: { thinkingBudget: 0 } } });
+          geminiLiveCheck = { ok: true, sample: (r.text || "").slice(0, 40) };
+        } catch (e: any) {
+          geminiLiveCheck = { ok: false, error: String(e?.message || e).slice(0, 220) };
+        }
+      }
+    }
     res.json({
       ok: true,
-      geminiConfigured: !!process.env.GEMINI_API_KEY,
+      geminiConfigured: !!rawKey,
       dbConfigured: !!process.env.DATABASE_URL,
       storageMode: storage.mode,
       serverless: !!opts.serverless,
+      ...(geminiLiveCheck ? { geminiProbe: geminiLiveCheck } : {}),
     });
   });
 

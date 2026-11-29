@@ -113,21 +113,33 @@ export async function initPersistence() {
       allowExitOnIdle: !!process.env.VERCEL,
     });
     pool.on("error", (e) => { storage.error = e.message; });
-    for (const [name, t] of Object.entries(TABLES)) {
-      await pool.query(`create table if not exists ${PREFIX}${name} (id text primary key, ${t.ddl}, data jsonb not null, updated_at timestamptz default now())`);
-      for (const col of t.ddl.split(",").map((c) => c.trim())) await pool.query(`alter table ${PREFIX}${name} add column if not exists ${col}`);
-    }
-    await pool.query(`create table if not exists ${PREFIX}meta (id text primary key, data jsonb not null)`);
-    const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
-    if (meta.rows[0]?.data?.version === SEED_VERSION) {
-      await loadAll();
-      console.log("[DB] Loaded state from Supabase");
-    } else {
-      await pool.query(`truncate ${Object.keys(TABLES).map((n) => PREFIX + n).join(", ")}`);
-      resetDb(); seedCases();
-      await flush();
-      await pool.query(`insert into ${PREFIX}meta (id, data) values ('seed', $1) on conflict (id) do update set data = excluded.data`, [JSON.stringify({ version: SEED_VERSION, at: new Date().toISOString() })]);
-      console.log(`[DB] Seeded Supabase with DEMO DATA (${SEED_VERSION})`);
+    // Fast path: if already seeded at SEED_VERSION, load immediately without 45 sequential DDL queries
+    let fastSeeded = false;
+    try {
+      const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
+      if (meta.rows[0]?.data?.version === SEED_VERSION) {
+        await loadAll();
+        fastSeeded = true;
+        console.log("[DB] Loaded state from Supabase");
+      }
+    } catch {}
+    if (!fastSeeded) {
+      for (const [name, t] of Object.entries(TABLES)) {
+        await pool.query(`create table if not exists ${PREFIX}${name} (id text primary key, ${t.ddl}, data jsonb not null, updated_at timestamptz default now())`);
+        for (const col of t.ddl.split(",").map((c) => c.trim())) await pool.query(`alter table ${PREFIX}${name} add column if not exists ${col}`);
+      }
+      await pool.query(`create table if not exists ${PREFIX}meta (id text primary key, data jsonb not null)`);
+      const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
+      if (meta.rows[0]?.data?.version === SEED_VERSION) {
+        await loadAll();
+        console.log("[DB] Loaded state from Supabase");
+      } else {
+        await pool.query(`truncate ${Object.keys(TABLES).map((n) => PREFIX + n).join(", ")}`);
+        resetDb(); seedCases();
+        await flush();
+        await pool.query(`insert into ${PREFIX}meta (id, data) values ('seed', $1) on conflict (id) do update set data = excluded.data`, [JSON.stringify({ version: SEED_VERSION, at: new Date().toISOString() })]);
+        console.log(`[DB] Seeded Supabase with DEMO DATA (${SEED_VERSION})`);
+      }
     }
     storage.mode = "supabase";
   } catch (e: any) {

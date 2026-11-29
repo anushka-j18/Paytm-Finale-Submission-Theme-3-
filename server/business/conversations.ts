@@ -12,21 +12,28 @@ import { toolDeclarations, executeTool, SessionCtx, sessionCtxs, autoEscalate } 
 import { inboundPrompt, merchantPrompt, customerPrompt } from "./prompt";
 import { detectSecretSharing, detectTriggers, detectUserLanguage, quickSentiment } from "./policy";
 
-const CHAT_MODEL = () => process.env.CHAT_MODEL || "gemini-2.5-flash";
-const FALLBACK_MODEL = "gemini-2.5-flash-lite";
+const CHAT_MODELS = () => [
+  process.env.CHAT_MODEL || "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
+];
 
-/** Fast text generation: no extended thinking, 12s cap, then a faster fallback model. */
+/** Fast text generation with per-model timeout and fallback across Flash tiers. */
 async function generate(ai: GoogleGenAI, contents: any[], config: any) {
-  const call = (model: string, extra: any) => ai.models.generateContent({ model, contents, config: { ...config, ...extra } });
-  try {
-    return await Promise.race([
-      call(CHAT_MODEL(), { thinkingConfig: { thinkingBudget: 0 } }),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 12000)),
-    ]);
-  } catch (e: any) {
-    console.warn(`[Chat] ${CHAT_MODEL()} ${e.message} — falling back to ${FALLBACK_MODEL}`);
-    return call(FALLBACK_MODEL, { thinkingConfig: { thinkingBudget: 0 } });
+  let lastErr: any = null;
+  for (const model of CHAT_MODELS()) {
+    try {
+      const extra = model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {};
+      return await Promise.race([
+        ai.models.generateContent({ model, contents, config: { ...config, ...extra } }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+      ]);
+    } catch (e: any) {
+      lastErr = e;
+      console.warn(`[Chat] ${model} failed: ${e?.message || e}`);
+    }
   }
+  throw lastErr || new Error("All chat models failed");
 }
 const now = () => new Date().toISOString();
 
@@ -177,7 +184,7 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
   busy.add(c.id);
   const info = ops.sessions.get(sid);
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
     if (!apiKey) throw new Error("GEMINI_API_KEY missing");
     if (info?.humanJoined && opts.asSystem !== true) return; // copilot: a human owns the chat
     const ai = new GoogleGenAI({ apiKey });
@@ -210,13 +217,20 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
       contents.push({ role: "user", parts: responses });
     }
   } catch (e: any) {
-    console.error("[Chat]", e.message);
-    const missingKey = /GEMINI_API_KEY missing/i.test(String(e?.message || ""));
+    const rawMsg = String(e?.message || e || "");
+    console.error("[Chat]", rawMsg);
+    const missingKey = /GEMINI_API_KEY missing/i.test(rawMsg);
+    const keyIssue = /API_KEY_INVALID|API key expired|API key not valid|PERMISSION_DENIED|403|401/i.test(rawMsg);
+    const quotaIssue = /429|RESOURCE_EXHAUSTED|quota/i.test(rawMsg);
     appendMessage(c, {
       role: "myraa",
       text: missingKey
         ? "Server setup needed: please add `GEMINI_API_KEY` (and `DATABASE_URL`) in your hosting Environment Variables and redeploy."
-        : "Sorry — I couldn't reach my systems just now. Please try again in a moment.",
+        : keyIssue
+          ? "Gemini API key in server Environment Variables was rejected/expired — please update `GEMINI_API_KEY` in Vercel Settings and redeploy."
+          : quotaIssue
+            ? "Gemini API quota limit reached right now — please check your Gemini API quota or wait a moment and try again."
+            : "Sorry — I couldn't reach my systems just now. Please try again in a moment.",
       channel: "chat",
     });
   } finally {

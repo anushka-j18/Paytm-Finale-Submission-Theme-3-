@@ -2893,19 +2893,26 @@ Greet them warmly as their Paytm assistant ("Namaste ${c.name.split(" ")[0]}! Ma
 }
 
 // server/business/conversations.ts
-var CHAT_MODEL = () => process.env.CHAT_MODEL || "gemini-2.5-flash";
-var FALLBACK_MODEL = "gemini-2.5-flash-lite";
+var CHAT_MODELS = () => [
+  process.env.CHAT_MODEL || "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash"
+];
 async function generate(ai, contents, config2) {
-  const call = (model, extra) => ai.models.generateContent({ model, contents, config: { ...config2, ...extra } });
-  try {
-    return await Promise.race([
-      call(CHAT_MODEL(), { thinkingConfig: { thinkingBudget: 0 } }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 12e3))
-    ]);
-  } catch (e) {
-    console.warn(`[Chat] ${CHAT_MODEL()} ${e.message} \u2014 falling back to ${FALLBACK_MODEL}`);
-    return call(FALLBACK_MODEL, { thinkingConfig: { thinkingBudget: 0 } });
+  let lastErr = null;
+  for (const model of CHAT_MODELS()) {
+    try {
+      const extra = model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {};
+      return await Promise.race([
+        ai.models.generateContent({ model, contents, config: { ...config2, ...extra } }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 1e4))
+      ]);
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[Chat] ${model} failed: ${e?.message || e}`);
+    }
   }
+  throw lastErr || new Error("All chat models failed");
 }
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var sessionToConv = /* @__PURE__ */ new Map();
@@ -3038,7 +3045,7 @@ async function respond(c, userText, opts = {}) {
   busy.add(c.id);
   const info = ops.sessions.get(sid);
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
     if (!apiKey) throw new Error("GEMINI_API_KEY missing");
     if (info?.humanJoined && opts.asSystem !== true) return;
     const ai = new import_genai3.GoogleGenAI({ apiKey });
@@ -3073,11 +3080,14 @@ CHANNEL: TEXT CHAT. Never write "[SYSTEM]", "(action I took\u2026)" or internal 
       contents.push({ role: "user", parts: responses });
     }
   } catch (e) {
-    console.error("[Chat]", e.message);
-    const missingKey = /GEMINI_API_KEY missing/i.test(String(e?.message || ""));
+    const rawMsg = String(e?.message || e || "");
+    console.error("[Chat]", rawMsg);
+    const missingKey = /GEMINI_API_KEY missing/i.test(rawMsg);
+    const keyIssue = /API_KEY_INVALID|API key expired|API key not valid|PERMISSION_DENIED|403|401/i.test(rawMsg);
+    const quotaIssue = /429|RESOURCE_EXHAUSTED|quota/i.test(rawMsg);
     appendMessage(c, {
       role: "myraa",
-      text: missingKey ? "Server setup needed: please add `GEMINI_API_KEY` (and `DATABASE_URL`) in your hosting Environment Variables and redeploy." : "Sorry \u2014 I couldn't reach my systems just now. Please try again in a moment.",
+      text: missingKey ? "Server setup needed: please add `GEMINI_API_KEY` (and `DATABASE_URL`) in your hosting Environment Variables and redeploy." : keyIssue ? "Gemini API key in server Environment Variables was rejected/expired \u2014 please update `GEMINI_API_KEY` in Vercel Settings and redeploy." : quotaIssue ? "Gemini API quota limit reached right now \u2014 please check your Gemini API quota or wait a moment and try again." : "Sorry \u2014 I couldn't reach my systems just now. Please try again in a moment.",
       channel: "chat"
     });
   } finally {
@@ -3252,22 +3262,34 @@ async function initPersistence() {
     pool.on("error", (e) => {
       storage.error = e.message;
     });
-    for (const [name, t] of Object.entries(TABLES)) {
-      await pool.query(`create table if not exists ${PREFIX}${name} (id text primary key, ${t.ddl}, data jsonb not null, updated_at timestamptz default now())`);
-      for (const col of t.ddl.split(",").map((c) => c.trim())) await pool.query(`alter table ${PREFIX}${name} add column if not exists ${col}`);
+    let fastSeeded = false;
+    try {
+      const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
+      if (meta.rows[0]?.data?.version === SEED_VERSION) {
+        await loadAll();
+        fastSeeded = true;
+        console.log("[DB] Loaded state from Supabase");
+      }
+    } catch {
     }
-    await pool.query(`create table if not exists ${PREFIX}meta (id text primary key, data jsonb not null)`);
-    const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
-    if (meta.rows[0]?.data?.version === SEED_VERSION) {
-      await loadAll();
-      console.log("[DB] Loaded state from Supabase");
-    } else {
-      await pool.query(`truncate ${Object.keys(TABLES).map((n) => PREFIX + n).join(", ")}`);
-      resetDb();
-      seedCases();
-      await flush();
-      await pool.query(`insert into ${PREFIX}meta (id, data) values ('seed', $1) on conflict (id) do update set data = excluded.data`, [JSON.stringify({ version: SEED_VERSION, at: (/* @__PURE__ */ new Date()).toISOString() })]);
-      console.log(`[DB] Seeded Supabase with DEMO DATA (${SEED_VERSION})`);
+    if (!fastSeeded) {
+      for (const [name, t] of Object.entries(TABLES)) {
+        await pool.query(`create table if not exists ${PREFIX}${name} (id text primary key, ${t.ddl}, data jsonb not null, updated_at timestamptz default now())`);
+        for (const col of t.ddl.split(",").map((c) => c.trim())) await pool.query(`alter table ${PREFIX}${name} add column if not exists ${col}`);
+      }
+      await pool.query(`create table if not exists ${PREFIX}meta (id text primary key, data jsonb not null)`);
+      const meta = await pool.query(`select data from ${PREFIX}meta where id = 'seed'`);
+      if (meta.rows[0]?.data?.version === SEED_VERSION) {
+        await loadAll();
+        console.log("[DB] Loaded state from Supabase");
+      } else {
+        await pool.query(`truncate ${Object.keys(TABLES).map((n) => PREFIX + n).join(", ")}`);
+        resetDb();
+        seedCases();
+        await flush();
+        await pool.query(`insert into ${PREFIX}meta (id, data) values ('seed', $1) on conflict (id) do update set data = excluded.data`, [JSON.stringify({ version: SEED_VERSION, at: (/* @__PURE__ */ new Date()).toISOString() })]);
+        console.log(`[DB] Seeded Supabase with DEMO DATA (${SEED_VERSION})`);
+      }
     }
     storage.mode = "supabase";
   } catch (e) {
@@ -3672,13 +3694,28 @@ async function createBackendApp(opts = {}) {
   setConfigListener(() => {
     logEvent({ kind: "system", title: "\u2699\uFE0F Policy config changed", detail: "Thresholds / lists reloaded \u2014 new calls use the new rules" });
   });
-  app.get("/api/health", (_req, res) => {
+  app.get("/api/health", async (req, res) => {
+    const rawKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+    let geminiLiveCheck = void 0;
+    if (req.query.probe === "1") {
+      if (!rawKey) geminiLiveCheck = { ok: false, error: "GEMINI_API_KEY missing" };
+      else {
+        try {
+          const ai = new import_genai4.GoogleGenAI({ apiKey: rawKey });
+          const r = await ai.models.generateContent({ model: "gemini-2.5-flash", contents: "hi", config: { thinkingConfig: { thinkingBudget: 0 } } });
+          geminiLiveCheck = { ok: true, sample: (r.text || "").slice(0, 40) };
+        } catch (e) {
+          geminiLiveCheck = { ok: false, error: String(e?.message || e).slice(0, 220) };
+        }
+      }
+    }
     res.json({
       ok: true,
-      geminiConfigured: !!process.env.GEMINI_API_KEY,
+      geminiConfigured: !!rawKey,
       dbConfigured: !!process.env.DATABASE_URL,
       storageMode: storage.mode,
-      serverless: !!opts.serverless
+      serverless: !!opts.serverless,
+      ...geminiLiveCheck ? { geminiProbe: geminiLiveCheck } : {}
     });
   });
   app.use("/legacy-portal", legacyPortalRouter());

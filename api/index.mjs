@@ -1,10 +1,12 @@
-const { createBackendApp } = require("./_backend.cjs");
+import { createRequire } from "module";
 
+const require = createRequire(import.meta.url);
 let appPromise = null;
 
-/** Vercel Serverless entry point forwarding all /api/* and /legacy-portal/* HTTP requests to Express. */
-module.exports = async function handler(req, res) {
+/** Vercel Serverless ESM entry point forwarding /api/* and /legacy-portal/* requests to Express. */
+export default async function handler(req, res) {
   try {
+    const { createBackendApp } = require("./_backend.cjs");
     const urlObj = new URL(req.url || "/", `https://${(req.headers && req.headers.host) || "localhost"}`);
     const origPath = urlObj.searchParams.get("__path");
     if (origPath) {
@@ -21,8 +23,9 @@ module.exports = async function handler(req, res) {
     return app(req, res);
   } catch (err) {
     console.error("[Vercel API error]", err);
+    appPromise = null;
     res.statusCode = 500;
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ error: (err && err.message) || "Server initialization error" }));
+    res.end(JSON.stringify({ error: (err && err.message) || String(err), stack: err && err.stack }));
   }
-};
+}

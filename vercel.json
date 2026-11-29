@@ -2,15 +2,15 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.cjs": {
+    "api/index.mjs": {
       "maxDuration": 60,
-      "includeFiles": "policy.config.json"
+      "includeFiles": "api/_backend.cjs,policy.config.json"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.cjs?__path=/api/$1" },
-    { "source": "/legacy-portal", "destination": "/api/index.cjs?__path=/legacy-portal/" },
-    { "source": "/legacy-portal/(.*)", "destination": "/api/index.cjs?__path=/legacy-portal/$1" },
+    { "source": "/api/(.*)", "destination": "/api/index.mjs?__path=/api/$1" },
+    { "source": "/legacy-portal", "destination": "/api/index.mjs?__path=/legacy-portal/" },
+    { "source": "/legacy-portal/(.*)", "destination": "/api/index.mjs?__path=/legacy-portal/$1" },
     { "source": "/((?!api|assets|models|pitch|.*\\..*).*)", "destination": "/index.html" }
   ]
 }

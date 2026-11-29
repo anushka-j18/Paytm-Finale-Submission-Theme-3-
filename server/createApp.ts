@@ -1,6 +1,6 @@
 import express from "express";
 import crypto from "crypto";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Modality } from "@google/genai";
 import dotenv from "dotenv";
 
 import { db } from "./business/db";
@@ -57,8 +57,8 @@ export async function createBackendApp(opts: { baseUrl?: string; serverless?: bo
       else {
         try {
           const ai = new GoogleGenAI({ apiKey: rawKey });
-          const r = await ai.models.generateContent({ model: "gemini-2.5-flash", contents: "hi", config: { thinkingConfig: { thinkingBudget: 0 } } });
-          geminiLiveCheck = { ok: true, sample: (r.text || "").slice(0, 40) };
+          const r = await ai.models.generateContent({ model: "gemini-3.1-flash-lite", contents: "hi" });
+          geminiLiveCheck = { ok: true, model: "gemini-3.1-flash-lite", sample: (r.text || "").slice(0, 40) };
         } catch (e: any) {
           geminiLiveCheck = { ok: false, error: String(e?.message || e).slice(0, 220) };
         }
@@ -72,6 +72,33 @@ export async function createBackendApp(opts: { baseUrl?: string; serverless?: bo
       serverless: !!opts.serverless,
       ...(geminiLiveCheck ? { geminiProbe: geminiLiveCheck } : {}),
     });
+  });
+
+  // Neural TTS endpoint so Vercel voice fallback also uses Myraa's Aoede voice
+  app.post("/api/tts", async (req, res) => {
+    const rawKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+    const text = String(req.body?.text || "").replace(/\*\*/g, "").trim().slice(0, 800);
+    if (!rawKey || !text) return res.status(400).json({ error: "bad request" });
+    const ai = new GoogleGenAI({ apiKey: rawKey });
+    for (const model of ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"]) {
+      try {
+        const r = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: text,
+            config: { responseModalities: [Modality.AUDIO], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } } },
+          }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000)),
+        ]);
+        const part = r.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data);
+        if (part?.inlineData?.data) {
+          return res.json({ audio: part.inlineData.data, mimeType: part.inlineData.mimeType || "audio/L16;rate=24000" });
+        }
+      } catch (e: any) {
+        console.warn(`[TTS] ${model} failed:`, e?.message || e);
+      }
+    }
+    return res.status(503).json({ error: "tts_unavailable" });
   });
 
   // ---- Legacy (API-less) bank portal that Myraa operates with Playwright ----

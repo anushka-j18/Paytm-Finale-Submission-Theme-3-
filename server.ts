@@ -205,19 +205,21 @@ async function startServer() {
       probeRunning = true;
       try {
         const wavB64 = pcmToWav(pcm, 16000).toString("base64");
-        const r = await aiClient.models.generateContent({
-          model: "gemini-2.5-flash",
-          config: { thinkingConfig: { thinkingBudget: 0 }, temperature: 0, responseMimeType: "application/json" },
-          contents: [{
-            role: "user",
-            parts: [
-              { inlineData: { data: wavB64, mimeType: "audio/wav" } },
-              {
-                text: `Transcribe the spoken audio verbatim in the EXACT language and native script used by the speaker (Gujarati in ગુજરાતી, Marathi in मराठी, Hindi in हिन्दी, English in English, Tamil in தமிழ், Telugu in తెలుగు, Bengali in বাংলা, Kannada in ಕನ್ನಡ, Malayalam in മലയാളം, Punjabi in ਪੰਜਾਬੀ). ${activeLang ? `Active conversation language hint: ${activeLang} (change only if the speaker clearly uses another language). ` : ""}NEVER output Korean, Japanese, or Spanish unless actually spoken. If silent or noise only, return {"lang":"","text":""}. Return strictly JSON: {"lang":"<LanguageName>","text":"<exact transcript>"}`,
-              },
-            ],
-          }],
-        });
+        const promptTxt = `Transcribe the spoken audio verbatim in the EXACT language and native script used by the speaker (Gujarati in ગુજરાતી, Marathi in मराठी, Hindi in हिन्दी, English in English, Tamil in தமிழ், Telugu in తెలుగు, Bengali in বাংলা, Kannada in ಕನ್ನಡ, Malayalam in മലയാളം, Punjabi in ਪੰਜਾਬੀ). ${activeLang ? `Active conversation language hint: ${activeLang} (change only if the speaker clearly uses another language). ` : ""}NEVER output Korean, Japanese, or Spanish unless actually spoken. If silent or noise only, return {"lang":"","text":""}. Return strictly JSON: {"lang":"<LanguageName>","text":"<exact transcript>"}`;
+        let r: any = null;
+        for (const m of ["gemini-3.1-flash-lite", "gemini-2.5-flash"]) {
+          try {
+            const cfg: any = { temperature: 0, responseMimeType: "application/json" };
+            if (/^gemini-2\.5/.test(m)) cfg.thinkingConfig = { thinkingBudget: 0 };
+            r = await aiClient.models.generateContent({
+              model: m,
+              config: cfg,
+              contents: [{ role: "user", parts: [{ inlineData: { data: wavB64, mimeType: "audio/wav" } }, { text: promptTxt }] }],
+            });
+            break;
+          } catch {}
+        }
+        if (!r) return;
         const parsed = JSON.parse(r.text || "{}");
         const detLang = typeof parsed?.lang === "string" ? parsed.lang.trim() : "";
         const cleanText = typeof parsed?.text === "string" ? parsed.text.trim() : "";

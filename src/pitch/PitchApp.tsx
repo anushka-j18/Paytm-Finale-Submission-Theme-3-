@@ -33,7 +33,7 @@ const SLIDES: { dark?: boolean; body: ReactNode }[] = [
       <motion.h1 {...stagger(1)} className="text-[clamp(48px,7vw,110px)] font-display font-bold text-white leading-none tracking-wide">MYRAA</motion.h1>
       <motion.p {...stagger(2)} className="text-[clamp(18px,2vw,30px)] text-blue-100 mt-4 max-w-[80%]">The AI teammate that doesn't just respond — <span className="text-sky-300 font-semibold">she gets the job done.</span></motion.p>
       <motion.p {...stagger(3)} className="text-blue-200/80 mt-4 max-w-[70%] text-[clamp(13px,1.2vw,17px)]">Voice-first payment-complaint resolution in Hindi, Hinglish & English. She owns every case until the money is actually back — and calls a human only when it truly matters.</motion.p>
-      <motion.div {...stagger(4)} className="flex flex-wrap gap-2 mt-7">{["Gemini Live voice", "Live 3D avatar", "Policy engine", "Human-in-the-loop"].map((c) => <span key={c} className="px-3.5 py-1.5 rounded-full text-sm text-white bg-white/10 ring-1 ring-sky-300/50 backdrop-blur">{c}</span>)}</motion.div>
+      <motion.div {...stagger(4)} className="flex flex-wrap gap-2 mt-7">{["Missing-credit cases", "Fraud freeze", "Merchant growth", "Gemini Live voice", "Human-in-the-loop"].map((c) => <span key={c} className="px-3.5 py-1.5 rounded-full text-sm text-white bg-white/10 ring-1 ring-sky-300/50 backdrop-blur">{c}</span>)}</motion.div>
     </div>) },
   { body: (
     <div>
@@ -144,7 +144,7 @@ const SLIDES: { dark?: boolean; body: ReactNode }[] = [
   { dark: true, body: (
     <div className="h-full flex flex-col justify-center">
       <motion.div {...stagger(0)} className="text-sky-300 font-bold mb-4">Impact</motion.div>
-      {[["Every complaint has an owner", "A reference, a timeline, a monitor and an audit trail."], ["Zero unverified payouts", "Money moves only on backend proof + human approval."], ["Humans where judgment matters", "Fraud, distress, VIPs, overdue — everything else automated."]].map(([t, d], i) => (
+      {[["Every complaint has an owner", "A reference, a timeline, a monitor and an audit trail."], ["Scams frozen in seconds", "Unknown debit or OTP request → wallet frozen, P1 to a human fraud specialist."], ["Merchants grow with their own data", "Growth insights + pre-approved Paytm offers, followed up by a human."], ["Zero unverified payouts", "Money moves only on backend proof + human approval."]].map(([t, d], i) => (
         <motion.div key={i} {...stagger(i + 1)} className="flex gap-3 mb-4"><div className="w-9 h-9 rounded-full bg-blue-900 text-sky-300 flex items-center justify-center shrink-0"><Check size={18} /></div><div><div className="text-white font-display font-bold text-xl">{t}</div><div className="text-blue-200/80 text-sm">{d}</div></div></motion.div>
       ))}
       <motion.div {...stagger(5)} className="text-white font-display font-bold text-[clamp(20px,2.4vw,36px)] mt-6">Myraa — the AI teammate that gets the job done.</motion.div>
@@ -169,7 +169,24 @@ export default function PitchApp() {
     const portal = makeDriver(host), stage = makeStageDriver(host);
     driverRef.current = (a: string) => (stage.has(a) ? stage.run(a) : portal(a));
   }
-  const signedIn = typeof window !== "undefined" && !!localStorage.getItem("myraa_sup");
+  // Neha's console needs a VALID supervisor session (a stale token in localStorage = "Supervisor sign-in required").
+  const [supOk, setSupOk] = useState<boolean | null>(null);
+  const [pin, setPin] = useState("");
+  const checkSup = async () => {
+    let tok = ""; try { tok = JSON.parse(localStorage.getItem("myraa_sup") || "null")?.token || ""; } catch {}
+    if (!tok) { setSupOk(false); return false; }
+    const r = await fetch("/api/ops/cases/MYR-0000-00000", { headers: { "x-supervisor-token": tok } }).catch(() => null);
+    const ok = !!r && r.status !== 401;
+    if (!ok) localStorage.removeItem("myraa_sup");
+    setSupOk(ok); return ok;
+  };
+  useEffect(() => { void checkSup(); }, []);
+  const unlock = async () => {
+    const r = await fetch("/api/ops/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Neha (Supervisor)", pin }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.token) { setNote(j.error || "Wrong PIN"); return; }
+    localStorage.setItem("myraa_sup", JSON.stringify(j)); setPin(""); setSupOk(true); setNote("Neha's console unlocked — ready.");
+  };
   useEffect(() => {
     const el = boxRef.current; if (!el) return;
     const ro = new ResizeObserver(() => setScale(el.clientWidth / 1440));
@@ -214,7 +231,9 @@ export default function PitchApp() {
   useEffect(() => () => sessionRef.current?.disconnect(), []);
 
   const start = async (st: "pitch" | "coach" | "demo") => {
-    setErr(""); sessionRef.current?.disconnect();
+    setErr("");
+    if (st !== "coach" && !(await checkSup())) { setNote("Enter the supervisor PIN once so Myraa can run Neha's console."); return; }
+    sessionRef.current?.disconnect();
     const s = new MyraaAudioSession({
       onStateChange: (x) => { setVState(x); if (x === "listening") setEmotion("idle"); },
       onTranscription: (role, t) => {
@@ -311,12 +330,17 @@ export default function PitchApp() {
         <div className="mt-4 space-y-2.5">
           {!live ? (
             <>
-              <button onClick={() => start("demo")} className="shine btn-blue w-full rounded-2xl py-3.5 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"><MonitorPlay size={18} />Live demo — Myraa uses the portal</button>
-              <button onClick={() => start("pitch")} className="glass-strong w-full rounded-2xl py-3 font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-white transition"><Presentation size={18} className="text-blue-600" />Slides-only pitch</button>
+              {supOk === false && (
+                <div className="glass-strong rounded-2xl p-2 pl-4 flex items-center gap-2">
+                  <span className="text-xs text-slate-600 whitespace-nowrap">Supervisor PIN</span>
+                  <input value={pin} onChange={(e) => setPin(e.target.value)} onKeyDown={(e) => e.key === "Enter" && unlock()} type="password" aria-label="Supervisor PIN" placeholder="••••" className="flex-1 min-w-0 bg-white/80 rounded-xl px-3 py-2 text-sm outline-none ring-1 ring-blue-100 focus:ring-blue-400" />
+                  <button onClick={unlock} disabled={!pin} className="btn-blue text-white text-xs font-semibold rounded-xl px-3 py-2 cursor-pointer disabled:opacity-40">Unlock Neha's console</button>
+                </div>
+              )}
+              <button onClick={() => start("demo")} className="shine btn-blue w-full rounded-2xl py-3.5 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"><MonitorPlay size={18} />Myraa, pitch to the judges — live</button>
               <button onClick={() => start("coach")} className="glass-strong w-full rounded-2xl py-3.5 font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-white transition"><GraduationCap size={18} className="text-blue-600" />Explain the project to me (coach mode)</button>
               <p className="text-xs text-slate-500 text-center">She drives the slides and the portal herself. Speak any time to interrupt.</p>
               <div className="flex items-center justify-center gap-3 text-xs">
-                {!signedIn && <a href="/dashboard" target="_blank" className="text-amber-700 underline">Sign in to the console first (for dashboard steps)</a>}
                 <button onClick={resetDemo} className="text-slate-500 hover:text-blue-600 flex items-center gap-1 cursor-pointer"><RotateCcw size={12} />Reset demo data</button>
               </div>
               {note && <div className="text-xs text-center text-blue-700">{note}</div>}

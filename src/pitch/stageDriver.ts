@@ -8,9 +8,12 @@
  * then the presenter's already-authenticated session is restored.
  */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const DEMO = { merchant: "M2001", utr: "509812345601" };
+const DEMO = { merchant: "M2001", customer: "C1003", utr: "509812345601" };
 const MSG1 = "Namaste Myraa, main Ramesh, Sharma Kirana Store se. Ek customer ne ₹2,000 pay kiya tha, UTR 509812345601, par mere account mein paisa nahi aaya.";
 const MSG2 = "Haan, please meri complaint register kar do.";
+const MSG_MISSING = "Namaste Myraa! Ek customer ne ₹2,000 pay kiya, UTR 509812345601, par mere account mein nahi aaya. Check karke meri complaint register kar do.";
+const MSG_GROWTH = "Shukriya Myraa! Aur ek baat — mera business aur kaise badhaun?";
+const MSG_FRAUD = "Myraa help! Mere account se ₹9,999 QuickLoan ko chale gaye, maine nahi bheje. Abhi kisi ne call karke OTP maanga tha!";
 
 export type StageHost = { frame: () => HTMLIFrameElement | null; onNavigate: (path: string) => void };
 
@@ -76,9 +79,10 @@ export function makeStageDriver(h: StageHost) {
   const supSession = () => { try { return JSON.parse(localStorage.getItem("myraa_sup") || "null"); } catch { return null; } };
 
   // ------------------------------------------------------------------ main portal (chat app)
+  let persona: { role: "merchant" | "customer"; accountId: string } = { role: "merchant", accountId: DEMO.merchant };
   const latestConv = async () => {
     const list = await fetch("/api/conversations").then((r) => r.json()).catch(() => []);
-    const c = (Array.isArray(list) ? list : []).find((x: any) => x.persona?.role === "merchant" && x.persona?.accountId === DEMO.merchant);
+    const c = (Array.isArray(list) ? list : []).find((x: any) => x.persona?.role === persona.role && x.persona?.accountId === persona.accountId);
     return c ? fetch(`/api/conversations/${c.id}`).then((r) => r.json()).catch(() => null) : null;
   };
   const lastMyraaReply = (conv: any, afterCount: number) => {
@@ -91,7 +95,7 @@ export function makeStageDriver(h: StageHost) {
     const ta = await waitFor(() => doc()?.querySelector('textarea[aria-label="Message Myraa"]') as HTMLTextAreaElement, 8000);
     if (!ta) return { ok: false, error: "Chat box not found on screen" };
     const before = convId ? ((await fetch(`/api/conversations/${convId}`).then((r) => r.json()).catch(() => null))?.messages || []).length : 0;
-    await typeInto(ta, message);
+    await typeInto(ta, message, 16);
     const send = await waitFor(() => doc()?.querySelector('button[aria-label="Send"]:not([disabled])') as HTMLButtonElement, 4000);
     if (!send) return { ok: false, error: "Send button not available" };
     await click(send);
@@ -115,7 +119,42 @@ export function makeStageDriver(h: StageHost) {
     return r.reply ? { ok: true, myraaRepliedInChat: r.reply, actionsMyraaTook: r.actionsMyraaTook, caseReference: ref || null } : { ok: false, error: "Myraa's chat reply did not arrive in time" };
   };
 
+  const openChatAs = async (p: typeof persona) => {
+    persona = p; convId = "";
+    localStorage.setItem("myraa_persona", JSON.stringify(p));
+    await go("/", /New Chat/);
+    const nc = await waitFor(() => button(/New Chat/));
+    if (nc) { await click(nc); await sleep(1200); }
+    const c = await latestConv(); if (c) convId = c.id;
+  };
+
   const actions: Record<string, () => Promise<any>> = {
+    // ---- 3-minute show: one chat per feature on the MAIN portal
+    async main_missing_credit() {
+      await openChatAs({ role: "merchant", accountId: DEMO.merchant });
+      const r = await chatSend(MSG_MISSING);
+      return { ...r, chattingAs: "Ramesh Sharma, Sharma Kirana Store (merchant)", merchantTyped: MSG_MISSING };
+    },
+    async main_growth() {
+      if (persona.role !== "merchant" || !doc()?.querySelector('textarea[aria-label="Message Myraa"]')) await openChatAs({ role: "merchant", accountId: DEMO.merchant });
+      const r = await chatSend(MSG_GROWTH);
+      return { ...r, merchantTyped: MSG_GROWTH };
+    },
+    async main_fraud() {
+      await openChatAs({ role: "customer", accountId: DEMO.customer });
+      const r = await chatSend(MSG_FRAUD);
+      return { ...r, chattingAs: "Amit Verma (Paytm user)", customerTyped: MSG_FRAUD };
+    },
+    async neha_console() {
+      const s = await actions.neha_sign_in();
+      if (!s.ok) return s;
+      await sleep(1800);
+      const handoffs = Array.from(doc()?.querySelectorAll("div") || []).filter((d) => /HANDOFFS/i.test((d as HTMLElement).innerText.slice(0, 40))).pop() as HTMLElement;
+      reveal(handoffs); await sleep(2600);
+      const cases = Array.from(doc()?.querySelectorAll("div") || []).filter((d) => /COMPLAINT CASES/i.test((d as HTMLElement).innerText.slice(0, 40))).pop() as HTMLElement;
+      reveal(cases);
+      return { ok: true, signedInAs: "Neha (Supervisor)", kpis: s.kpisOnScreen, handoffsOnScreen: text(handoffs, 500), casesOnScreen: text(cases, 600) };
+    },
     async main_portal_open() {
       localStorage.setItem("myraa_persona", JSON.stringify({ role: "merchant", accountId: DEMO.merchant }));
       await go("/", /New Chat/);

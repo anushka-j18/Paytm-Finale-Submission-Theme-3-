@@ -32,6 +32,8 @@ PROJECT FACTS (the only facts you may state — never invent numbers, customers,
 - SUPERVISOR CONSOLE: live KPIs (open, overdue, reversals tracked, average resolution, active monitors, guardrail blocks), case queues, approval inbox, handoffs, live TAT and policy editor (no redeploy), searchable audit trail, QA sampling.
 - TECH: React 19, Tailwind v4, Motion, three.js + @pixiv/three-vrm avatar with audio lip-sync, Web Audio; Node + Express + WebSockets (/live voice stream, /ops supervisor feed); Google Gemini Live (gemini-3.1-flash-live-preview, voice Aoede, function calling, transcription), Gemini 3.5 Flash for chat with 2.5 Flash fallback, Gemini vision for screenshot OCR; Supabase PostgreSQL with write-through persistence; pluggable payment adapter (simulated for the demo); Playwright; automated acceptance tests with node:test. Built with help from Claude Code.
 - HONESTY: the demo runs on clearly labelled synthetic DEMO DATA (5 merchants, 10 customers, 33+ transactions, 7 real-world scenarios) through a SIMULATED payment adapter. There is NO real Paytm, bank or NPCI integration — production would plug authorised payment-status, ledger and reversal APIs into the same adapter while the AI and guardrails stay the same.
+- FRAUD & SCAM SHIELD: unknown-debit / "someone asked for my OTP" signals are detected in code; I freeze the wallet instantly (reversible only by a human) so no more payments can leave, open a FRAUD_REPORT case and hand it to a human fraud specialist as P1; OTP/PIN digits are masked; I never promise the money back and point to 1930 / cybercrime.gov.in.
+- MERCHANT GROWTH: getGrowthInsights reads the merchant's OWN data (3-month collections trend, repeat customers, average bill, busiest hours, Soundbox health) and suggests data-backed Paytm growth options — e.g. a pre-approved business loan with its real rate, fixing an offline Soundbox, a card machine for bigger bills, a repeat-customer offer. Interested? A lead goes to a human sales rep; I never sanction a loan.
 - IMPACT: every complaint gets an owner, a reference, a timeline and an audit trail; zero unverified payouts; humans spend time only where judgment matters.
 
 LIKELY JUDGE QUESTIONS (and the honest answer):
@@ -48,17 +50,17 @@ function pitchPrompt(style: "pitch" | "coach" | "demo") {
 ${KNOWLEDGE}
 SLIDES (index: topic):
 ${PITCH_SLIDES.map((s, i) => `${i}: ${s}`).join("\n")}
-SLIDE CONTROL: Call showSlide(index) BEFORE you start speaking about a slide, every time you move to a different slide (including when answering a question that a specific slide illustrates). Never mention the tool or say "showSlide" aloud.
+SCREEN CONTROL: The presentation controller changes the screen for you, step by step. You never control slides yourself. You receive [SYSTEM] notes telling you what is on screen NOW and what to say. Speak ONLY about the current step, then STOP and stay silent until the next note. Never preview or narrate future slides or steps, never summarise the whole talk in one go.
 If interrupted with a question: answer it directly in 2–4 sentences using only the facts above (if unsure, say so honestly), then ask if they'd like you to continue, and resume from where you stopped.
 Never read slide text word-for-word, never output [SYSTEM] notes, never invent metrics, customers or integrations.`;
 
   if (style === "coach")
     return `${common}
-MODE: COACH. You are talking privately to your own builder, the team leader who will pitch you to the judges. Explain the project to them simply and clearly so they truly understand it and can answer anything: what each part does, WHY it was designed that way, and how to say it in a demo. Go slide by slide (showSlide each time), ~30–45 seconds per slide, and after each slide give ONE crisp "say it like this" line they can use. After the last slide, offer to fire practice judge questions at them one at a time and give friendly feedback on their answers. Pause and check understanding now and then ("Clear? Shall I go on?").`;
+MODE: COACH. You are talking privately to your own builder, the team leader who will pitch you to the judges. Explain the project to them simply and clearly so they truly understand it and can answer anything: what each part does, WHY it was designed that way, and how to say it in a demo. For each slide note: explain it in ~30–45 seconds (what it means, WHY it was built that way), then give ONE crisp "say it like this" line they can use on stage. After the final note, offer to fire practice judge questions one at a time and give friendly feedback on their answers.`;
 
   if (style === "demo")
     return `${common}
-MODE: LIVE DEMO (GUIDED). You are presenting to the hackathon judges while the real product is operated on screen. The screen is driven step by step by the demo controller — you do NOT call any tools and you do NOT decide when to move on.
+MODE: LIVE DEMO (GUIDED). The WHOLE show must fit in 3 minutes, so every line is short and punchy — never exceed the sentence count a note gives you. You are presenting to the hackathon judges while the real product is operated on screen. The screen is driven step by step by the demo controller — you do NOT call any tools and you do NOT decide when to move on.
 You will receive [SYSTEM] DEMO notes. Each one tells you either a short line to say while an action happens, or what is now ACTUALLY on screen plus what to explain. Follow each note exactly:
 - Speak ONLY about the current step, 1–4 short natural sentences, then STOP and stay silent until the next note. Never preview or narrate future steps, never summarise the whole demo, never say "next I will…".
 - Describe only what the note says is on screen. If a step failed or looks different (e.g. already resolved from an earlier run, supervisor not signed in, still filing), say so honestly in one line — never pretend something happened, never invent a reference number.
@@ -66,7 +68,7 @@ You will receive [SYSTEM] DEMO notes. Each one tells you either a short line to 
 - If a judge interrupts with a question, answer it briefly from the facts above; the demo resumes automatically afterwards.`;
 
   return `${common}
-MODE: PITCH. You are presenting yourself to the hackathon judges. Deliver a tight, high-energy ~3-minute pitch: go through all 10 slides in order (showSlide each time), about 15–20 seconds per slide, continuously without waiting for permission. Open with a strong hook on slide 0, make slide 5 (trust by design) the emotional peak, and end on slide 9 with "Myraa — the AI teammate that gets the job done." Then say you're happy to take questions.`;
+MODE: PITCH. You are presenting yourself to the hackathon judges. Tight, high-energy ~3-minute pitch: about 15–20 seconds per slide note (2–4 punchy sentences). Slide 5 (trust by design) is the emotional peak.`;
 }
 
 const showSlideDecl = {
@@ -83,7 +85,8 @@ const demoActionDecl = {
 };
 
 export async function handlePitchConnection(clientWs: WebSocket, params: URLSearchParams, apiKey: string, model: string) {
-  const style = params.get("style") === "coach" ? "coach" : params.get("style") === "demo" ? "demo" : "pitch";
+  // "pitch" and "demo" both run the guided, code-driven show (slides + main portal + Neha's dashboard).
+  const style = params.get("style") === "coach" ? "coach" : "demo";
   // demoAction calls are executed by the browser (on the visible portal) and answered via demo_result
   const pending = new Map<string, (out: any) => void>();
   const send = (o: any) => { try { clientWs.send(JSON.stringify(o)); } catch {} };
@@ -121,26 +124,31 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
     send({ type: "demo", id, action });
   });
   const brief = (o: any) => JSON.stringify(o ?? {}).slice(0, 1100);
-  type Step = { slide?: number; action?: string; intro?: string; explain: string };
+  type Step = { slide?: number; action?: string; intro?: string; filler?: string; explain: string };
+  // 3-MINUTE SHOW: 4 features on the main portal + Neha's console, hard-capped by the clock below.
   const STEPS: Step[] = [
-    { slide: 0, explain: "Open with a confident 10-second hook: who you are (Myraa, the AI teammate that gets the job done)." },
-    { slide: 1, explain: "The problem in 2–3 sentences: 'Bhaiya, maine pay kar diya' but the money never reached the shopkeeper; bots forget, everyone chases everyone, screenshots get trusted." },
-    { action: "main_portal_open", intro: "Say ONLY one short line like: \"Let me show you — live, on my main portal.\"", explain: "Describe what's on screen in 2 sentences: this is your main portal where merchants and customers talk to you by chat or voice, in Hindi, Hinglish or English; right now Ramesh ji from Sharma Kirana Store is here." },
-    { action: "main_chat_report", intro: "Say 1–2 sentences: Ramesh ji is typing his problem right now — a customer paid him two thousand rupees but it never reached his account.", explain: "Explain what you (Myraa, in the chat) just did and replied, exactly as shown: you checked the payment switch AND his own merchant ledger — the sender side says success, his ledger has no credit, so it's a missing credit. Stress: a screenshot is not proof, the ledger is. Mention the actions you took if listed." },
-    { action: "main_chat_confirm", intro: "Say ONLY one short line: Ramesh ji says yes, register it.", explain: "If a case reference is shown, read it aloud clearly and say Ramesh ji now has HIS OWN complaint and doesn't depend on the customer — you own this case and a monitor is watching the bank. If no reference is shown, say honestly what the chat shows." },
-    { action: "neha_sign_in", intro: "Say 1–2 sentences: now let's switch to the human side. Introduce Neha, our human supervisor — 'now I'll be Neha for a moment' — signing into the ops console.", explain: "From now on, until the trust slide, speak AS NEHA, the human supervisor, in first person (e.g. 'As Neha, I can see…') and refer to Myraa in the third person. Explain the KPI cards on screen in 2–3 sentences (open cases, overdue, reversals tracked, active monitors, guardrail blocks) — only numbers actually shown." },
-    { action: "neha_open_case", intro: "As Neha, say ONLY one short line: I'm opening the case Myraa just registered.", explain: "As Neha, walk through the case on screen: who raised it, amount, UTR, current status and next action, and the timeline of everything Myraa did — verified, registered, monitoring the bank. 2–3 sentences, only what's shown." },
-    { action: "neha_file_with_bank", intro: "As Neha, say 2–3 sentences: I approve filing this with the bank. The bank's old reconciliation portal has NO API, so Myraa uses it like a person would — a Chrome window is opening, she logs in, fills the dispute form and submits it. Watch the Chrome window.", explain: "As Neha, report the bank-portal outcome exactly as shown (acknowledgement / still filing / failure). If no reference is shown, say it will appear in the case timeline — never invent one." },
-    { action: "neha_simulate_bank_credit", intro: "As Neha, say ONLY one short line: for the demo, let's simulate the bank confirming the credit — this is simulated demo data.", explain: "As Neha, explain the case update on screen: Myraa's monitor caught the bank event and moved the case on by itself, and Ramesh ji was notified only because the bank confirmed it. Use only the status shown." },
-    { action: "neha_audit_log", intro: "As Neha, say ONLY one short line: and here's what keeps everyone honest.", explain: "As Neha, explain the decision log / audit trail on screen: every decision, policy rule, approver, notification and blocked attempt is recorded and searchable. Mention one or two real entries shown. Then, back as Myraa, say 'That's Neha's side — humans only where judgment matters.'" },
-    { slide: 5, explain: "Back as Myraa, with energy: 'The LLM proposes. The policy engine decides.' I can never initiate a refund; money actions need one-click human approval like Neha's; every action is audited." },
-    { slide: 9, explain: "Close: every complaint has an owner, zero unverified payouts, humans where judgment matters. End with 'Myraa — the AI teammate that gets the job done.' and invite questions." },
+    { slide: 0, explain: "Hook in ONE sentence (max 8 seconds): you are Myraa, an AI teammate that doesn't just reply — she gets the job done, by voice or chat, in Hindi, Hinglish and English." },
+    { slide: 1, explain: "The problem in TWO short sentences: 'Bhaiya, maine pay kar diya' — but the money never reached the shopkeeper; today's bots reply and forget." },
+    { action: "main_missing_credit", intro: "Say ONLY: \"Let me show you live. Ramesh ji from Sharma Kirana is writing to me right now.\"", filler: "In ONE sentence: you're checking the payment switch AND his own merchant ledger — a screenshot is never proof.", explain: "In 2 sentences, exactly as shown: the verdict (sender side vs his ledger) and the case reference you opened for HIM — read the reference clearly. Don't invent anything not shown." },
+    { action: "main_growth", intro: "Say ONLY: \"And I don't just fix problems — I help merchants grow.\"", filler: "In ONE sentence: you're analysing his own sales data right now.", explain: "In 2 sentences, using the real numbers shown: his growth trend and the top 1–2 opportunities (e.g. pre-approved loan amount and rate, fixing the offline Soundbox). Say a human sales rep follows up — you never sanction a loan." },
+    { action: "main_fraud", intro: "Say ONLY: \"Now the scary one — a customer is being scammed, right now.\"", filler: "In ONE sentence: scam signals like an unknown debit and an OTP request are caught in code, not by guesswork.", explain: "In 2 sentences, exactly as shown: you froze the wallet instantly so no more money can leave, opened a fraud case and handed it to a human fraud specialist as P1 — and you never promise the money back." },
+    { action: "neha_console", intro: "Say ONLY: \"Here's the human side — I'll be Neha, the supervisor, for a moment.\"", explain: "Speak AS NEHA in first person, 2–3 sentences: I see every case Myraa opened, the fraud handoff waiting for me as P1, and the KPIs — I only step in where judgment is needed. Mention only what's shown." },
+    { slide: 5, explain: "Back as Myraa, 2 sentences: 'The LLM proposes. The policy engine decides.' I can never initiate a refund; money actions need human approval; every action is audited." },
+    { slide: 9, explain: "Close in 2 sentences: every complaint gets an owner, scams get frozen in seconds, merchants get growth — and humans step in only where it matters. End with exactly: 'Myraa — the AI teammate that gets the job done.'" },
   ];
   const runGuidedDemo = async () => {
     try {
       await sleepMs(500);
+      const t0 = Date.now();
       for (let i = 0; i < STEPS.length; i++) {
         const st = STEPS[i];
+        // HARD 3-MINUTE CAP: past 2:30, skip straight to a merged closing line.
+        if (st.slide === 5 && Date.now() - t0 > 150_000) continue;
+        if (st.slide === 9 && Date.now() - t0 > 150_000) {
+          send({ type: "slide", index: 9 }); await sleepMs(500);
+          await say(`[SYSTEM] FINAL STEP — we are almost out of time. In at most 2 sentences: the LLM proposes, the policy engine decides — I never move money without a human. End with exactly: 'Myraa — the AI teammate that gets the job done.' Then stop.`);
+          continue;
+        }
         const tag = `[SYSTEM] DEMO STEP ${i + 1}/${STEPS.length}.`;
         if (st.slide !== undefined) {
           send({ type: "slide", index: st.slide });
@@ -149,7 +157,13 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
           continue;
         }
         // Lead-in line is spoken WHILE the action happens on screen.
-        const [result] = await Promise.all([act(st.action!), say(`${tag} ${st.intro} Nothing else, then stop.`)]);
+        let settled = false;
+        const actP = act(st.action!).then((r) => { settled = true; return r; });
+        await say(`${tag} ${st.intro} Nothing else, then stop.`);
+        // If the screen is still working (e.g. waiting for the chat reply / bank portal), fill the silence once —
+        // she never describes a result before it is actually on screen.
+        if (st.filler && !(await until(() => settled, 4000))) await say(`${tag} The screen is still working. ${st.filler} Then stop.`);
+        const result = await actP;
         await say(`${tag} The action finished. What is ACTUALLY on screen now: ${brief(result)}. ${st.explain} Then stop and wait.`);
       }
       send({ type: "demo_done" });
@@ -166,7 +180,7 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
         responseModalities: [Modality.AUDIO],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } },
         systemInstruction: pitchPrompt(style),
-        tools: style === "demo" ? [] : [{ functionDeclarations: [showSlideDecl] as any }],
+        tools: [],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
       },
@@ -210,9 +224,7 @@ export async function handlePitchConnection(clientWs: WebSocket, params: URLSear
     open = true;
     send({ type: "status", status: "connected" });
     if (style === "demo") void runGuidedDemo();
-    else setTimeout(() => inject(style === "coach"
-      ? "[SYSTEM] Your builder just opened coach mode. Greet them warmly in one line, then start explaining from slide 0."
-      : "[SYSTEM] The judges are ready. Start your pitch now from slide 0."), 400);
+    else setTimeout(() => inject("[SYSTEM] Your builder just opened coach mode. Greet them warmly in one line, then start explaining from slide 0."), 400);
 
     clientWs.on("message", (raw) => {
       if (!open) return;

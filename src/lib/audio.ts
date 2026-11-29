@@ -318,6 +318,59 @@ export class MyraaAudioSession {
     }
   }
 
+  private async playTtsAudio(base64Audio: string, mimeType: string): Promise<boolean> {
+    try {
+      this.primeAudio();
+      if (!this.outputAudioCtx) return false;
+      if (this.outputAudioCtx.state === "suspended") await this.outputAudioCtx.resume().catch(() => {});
+      if (!this.outputGainNode) {
+        this.outputGainNode = this.outputAudioCtx.createGain();
+        this.outputAnalyser = this.outputAudioCtx.createAnalyser();
+        this.outputAnalyser.fftSize = 256;
+        this.outputAnalyser.smoothingTimeConstant = 0.8;
+        this.outputGainNode.connect(this.outputAnalyser);
+        this.outputAnalyser.connect(this.outputAudioCtx.destination);
+      }
+      if (/wav|mp3|mpeg|ogg/i.test(mimeType)) {
+        const bytes = base64ToUint8Array(base64Audio);
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const decoded = await this.outputAudioCtx.decodeAudioData(ab);
+        const src = this.outputAudioCtx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(this.outputGainNode);
+        this.setState("speaking");
+        await new Promise<void>((resolve) => {
+          src.onended = () => {
+            const idx = this.activeSources.indexOf(src);
+            if (idx > -1) this.activeSources.splice(idx, 1);
+            resolve();
+          };
+          this.activeSources.push(src);
+          src.start();
+        });
+        if (this.isActivated) {
+          this.setState("listening");
+          this.onEvent?.({ type: "turnComplete" });
+        }
+        return true;
+      }
+      // Raw 24kHz Int16 PCM (audio/L16)
+      this.playAudioPCMChunk(base64Audio);
+      const byteLen = base64ToUint8Array(base64Audio).byteLength;
+      const ms = Math.max(800, Math.round((byteLen / (24000 * 2)) * 1000) + 150);
+      clearTimeout(this.fallbackSpeakTimer);
+      this.fallbackSpeakTimer = setTimeout(() => {
+        if (this.isActivated && this.activeSources.length === 0) {
+          this.setState("listening");
+          this.onEvent?.({ type: "turnComplete" });
+        }
+      }, ms);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async runFallbackTurn(userText: string) {
     const clean = userText.trim();
     if (!this.onFallbackTurn || !clean) return;
@@ -330,7 +383,20 @@ export class MyraaAudioSession {
       const out = await this.onFallbackTurn(clean);
       if (!this.isActivated || !out?.reply) return;
       this.onTranscription("model", out.reply);
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      // Prefer Gemini Aoede neural voice over /api/tts; fall back to browser speechSynthesis only if unavailable
+      let playedNeural = false;
+      try {
+        const ttsRes = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: out.reply }),
+        });
+        if (ttsRes.ok) {
+          const data = await ttsRes.json();
+          if (data?.audio) playedNeural = await this.playTtsAudio(data.audio, data.mimeType || "audio/L16");
+        }
+      } catch {}
+      if (!playedNeural && typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(out.reply);

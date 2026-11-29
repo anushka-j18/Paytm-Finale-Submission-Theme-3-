@@ -269,7 +269,7 @@ export function detectUserLanguage(raw: string): { lang: string; explicit: boole
   if (/[\u0900-\u097F]/.test(s) && /(है|हैं|हूँ|मेरा|मेरी|मुझे|बताइए|बताओ|कैसे|क्या|नहीं|आपका|आपकी|आपको|कीजिए|हो गया|कर रहा|कर रही)/.test(s)) {
     return { lang: "Hindi", explicit: false };
   }
-  const hinglishHits = low.match(/\b(mera|meri|mujhe|bataiye|batao|aapka|aapki|aapko|kijiye|karti|sakti|sakta|chahiye|kat gaye|kar raha|kar rahi|hoga|hua hai|kab tak|kahan|kya|hai|hain|hoon)\b/gi) || [];
+  const hinglishHits = low.match(/\b(mera|meri|mere|mujhe|bataiye|batao|aapka|aapki|aapko|kijiye|karti|karna|kiye|sakti|sakta|chahiye|kat gaye|kar raha|kar rahi|hoga|hua hai|nahi aaye|aaye|gaye|kab tak|kahan|kya|hai|hain|hoon)\b/gi) || [];
   if (hinglishHits.length >= 2) {
     return { lang: "Hinglish", explicit: false };
   }

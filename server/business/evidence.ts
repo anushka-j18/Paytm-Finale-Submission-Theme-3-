@@ -41,12 +41,16 @@ export function evidenceFilePath(id: string) {
   return fs.existsSync(p) ? { path: p, mime: e.mime || "image/jpeg" } : null;
 }
 
-const PRIMARY_VISION_MODEL = () => process.env.VISION_MODEL || "gemini-2.5-flash";
-const FALLBACK_VISION_MODEL = "gemini-2.5-flash-lite";
+const VISION_MODELS = () => [
+  process.env.VISION_MODEL || "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+];
 
-/** Vision extraction with Gemini (with timeout + fallback model). Returns UNVERIFIED fields. */
+/** Vision extraction with Gemini (with timeout + fallback models). Returns UNVERIFIED fields. */
 export async function extractPaymentDetails(base64: string, mime: string): Promise<{ ok: boolean; extracted?: Evidence["extracted"]; error?: string }> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
   if (!apiKey) return { ok: false, error: "Vision model not configured" };
   try {
     const ai = new GoogleGenAI({ apiKey });
@@ -57,21 +61,23 @@ export async function extractPaymentDetails(base64: string, mime: string): Promi
         { text: "This is a screenshot of a UPI / bank payment. Extract ONLY what is visibly written. Return JSON with keys: utr (12-digit UPI ref / UTR / transaction ID digits only, or null), amount (number in rupees or null), date (as shown or null), time (as shown or null), status (as shown, e.g. 'Successful'/'Pending'/'Failed', or null), payer (sender name if shown or null), payee (receiver name/UPI ID if shown or null), app (payment app name if identifiable or null), confidence ('high'|'medium'|'low'). Do not guess missing values." },
       ],
     }];
-    const call = (model: string) => ai.models.generateContent({
-      model,
-      contents,
-      config: { responseMimeType: "application/json", thinkingConfig: { thinkingBudget: 0 } },
-    });
-    let r;
-    try {
-      r = await Promise.race([
-        call(PRIMARY_VISION_MODEL()),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 15000)),
-      ]);
-    } catch (primaryErr: any) {
-      console.warn(`[Evidence] ${PRIMARY_VISION_MODEL()} failed (${primaryErr?.message}) — falling back to ${FALLBACK_VISION_MODEL}`);
-      r = await call(FALLBACK_VISION_MODEL);
+    let r: any = null;
+    let lastErr: any = null;
+    for (const model of VISION_MODELS()) {
+      try {
+        const cfg: any = { responseMimeType: "application/json" };
+        if (/^gemini-2\.5/.test(model)) cfg.thinkingConfig = { thinkingBudget: 0 };
+        r = await Promise.race([
+          ai.models.generateContent({ model, contents, config: cfg }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 15000)),
+        ]);
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        console.warn(`[Evidence] ${model} failed (${err?.message})`);
+      }
     }
+    if (!r) throw lastErr || new Error("All vision models failed");
     const j = JSON.parse(r.text || "{}");
     const extracted: Evidence["extracted"] = {
       utr: j.utr ? String(j.utr).replace(/[^A-Za-z0-9]/g, "").toUpperCase() || undefined : undefined,

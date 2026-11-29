@@ -83,6 +83,7 @@ export const toolDeclarations = [
   { name: "checkQrStatus", description: "MERCHANT: check whether the merchant's payment QR is active and why payments may not be accepted.", parameters: OBJ({}) },
   { name: "bookTechnician", description: "MERCHANT: book a field technician visit (the field team executes it).", parameters: OBJ({ slot: S("Preferred slot"), issue: S("Issue") }, ["slot", "issue"]) },
   { name: "requestDeviceReplacement", description: "MERCHANT: raise a Soundbox / device replacement request after diagnostics show a hardware fault.", parameters: OBJ({ reason: S("Fault found") }, ["reason"]) },
+  { name: "getGrowthInsights", description: "MERCHANT: read-only growth analysis of the merchant's OWN data (3-month collections trend, repeat customers, average bill, busiest hours, device health) plus data-backed Paytm growth opportunities. Use when the merchant asks how to grow their business, or briefly after a problem is handled. Never sanctions anything — offers go to a human sales rep via createSalesLead only if the merchant is interested.", parameters: OBJ({}, []) },
   { name: "createSalesLead", description: "MERCHANT (secondary): log a qualified lead (loan, extra Soundbox, card machine, insurance). A human sales rep follows up; you never sanction a loan.",
     parameters: OBJ({ product: S("Product", { enum: ["BUSINESS_LOAN", "SOUNDBOX_ADDON", "CARD_MACHINE", "SHOP_INSURANCE"] }), amount: N("Amount"), interest: S("Interest", { enum: ["HOT", "WARM", "COLD"] }), notes: S("Need, timeline, objections"), confidence: CONF }, ["product", "amount", "interest", "notes"]) },
   { name: "escalateToHuman", description: "Hand the conversation (and its complaint, if any) to a human with a complete handoff. Use when the user asks for a human (always, immediately), when unsure, or when it is outside your tools.",
@@ -653,6 +654,33 @@ async function run(name: string, args: any, ctx: SessionCtx): Promise<any> {
       linkCase(ctx, sc.case.ref);
       tool(ctx, `${replacement ? "Device replacement requested" : "Technician booked"} ${id} (field team executes)`, "AUTO", "R8", m.businessName, { action: name, approver: "policy-engine" });
       return { status: replacement ? "REPLACEMENT_REQUESTED" : "BOOKED", requestId: id, caseRef: sc.case.ref, slot: replacement ? undefined : args.slot };
+    }
+
+    case "getGrowthInsights": {
+      const m = merchantOf(ctx);
+      if (!m) return { error: "Merchant not identified yet." };
+      const v = m.monthlyVolume;
+      const growthPct = Math.round(((v[v.length - 1].amount - v[0].amount) / v[0].amount) * 100);
+      const credits = db.merchantCredits.filter((c) => c.merchantId === m.id);
+      const byPayer = new Map<string, number>();
+      for (const c of credits) byPayer.set(c.payerVpa, (byPayer.get(c.payerVpa) || 0) + 1);
+      const repeatPct = byPayer.size ? Math.round(([...byPayer.values()].filter((n) => n > 1).length / byPayer.size) * 100) : 0;
+      const avgBill = credits.length ? Math.round(credits.reduce((a, c) => a + c.amount, 0) / credits.length) : 0;
+      const hours = new Map<number, number>();
+      for (const c of credits) { const h = new Date(c.creditedAt).getHours(); hours.set(h, (hours.get(h) || 0) + 1); }
+      const peak = [...hours.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const opportunities: { product: string; why: string; nextStep: string }[] = [];
+      if (m.loanEligibility.eligible) opportunities.push({ product: "BUSINESS_LOAN", why: `Collections grew ${growthPct}% (${v[0].month}→${v[v.length - 1].month}); pre-approved up to ${inr(m.loanEligibility.maxAmount)} at ${m.loanEligibility.rate} for ${m.loanEligibility.tenureMonths} months — e.g. to stock up before peak season.`, nextStep: "If interested, log a lead; a human relationship manager confirms terms. Myraa never sanctions a loan." });
+      if (m.soundbox.status === "OFFLINE") opportunities.push({ product: "SOUNDBOX_FIX", why: `Soundbox ${m.soundbox.deviceId} is offline (battery ${m.soundbox.battery}%) — without the voice confirmation, more "maine pay kar diya" disputes happen at the counter.`, nextStep: "Run diagnostics / book a technician." });
+      if (avgBill >= 1500) opportunities.push({ product: "CARD_MACHINE", why: `Average bill is ${inr(avgBill)} — a card machine lets customers pay bigger bills by card / EMI.`, nextStep: "Log a lead if interested." });
+      opportunities.push({ product: "REPEAT_CUSTOMER_OFFER", why: `${repeatPct}% of paying customers came back more than once${peak !== undefined ? `; busiest around ${peak}:00` : ""} — a small loyalty cashback in quiet hours can lift footfall.`, nextStep: "Suggestion only — the merchant decides; no money moves." });
+      tool(ctx, `📈 Growth insights for ${m.businessName}: +${growthPct}% in 3 months, ${opportunities.length} opportunities`, "INFO", "R8", opportunities.map((o) => o.product).join(", "));
+      return {
+        merchant: m.businessName, dataSource: "merchant's own ledger + profile (DEMO DATA)",
+        collections: v, growthPct, paymentsAnalysed: credits.length, repeatCustomerPct: repeatPct, averageBill: avgBill, busiestHour: peak ?? null,
+        opportunities,
+        rule: "Present 2–3 opportunities briefly with the numbers; ask which interests them; only call createSalesLead if they say yes. Never promise approval.",
+      };
     }
 
     case "createSalesLead": {

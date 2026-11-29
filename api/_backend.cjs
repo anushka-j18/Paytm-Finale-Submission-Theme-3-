@@ -744,7 +744,7 @@ function detectUserLanguage(raw) {
   if (/[\u0900-\u097F]/.test(s) && /(है|हैं|हूँ|मेरा|मेरी|मुझे|बताइए|बताओ|कैसे|क्या|नहीं|आपका|आपकी|आपको|कीजिए|हो गया|कर रहा|कर रही)/.test(s)) {
     return { lang: "Hindi", explicit: false };
   }
-  const hinglishHits = low.match(/\b(mera|meri|mujhe|bataiye|batao|aapka|aapki|aapko|kijiye|karti|sakti|sakta|chahiye|kat gaye|kar raha|kar rahi|hoga|hua hai|kab tak|kahan|kya|hai|hain|hoon)\b/gi) || [];
+  const hinglishHits = low.match(/\b(mera|meri|mere|mujhe|bataiye|batao|aapka|aapki|aapko|kijiye|karti|karna|kiye|sakti|sakta|chahiye|kat gaye|kar raha|kar rahi|hoga|hua hai|nahi aaye|aaye|gaye|kab tak|kahan|kya|hai|hain|hoon)\b/gi) || [];
   if (hinglishHits.length >= 2) {
     return { lang: "Hinglish", explicit: false };
   }
@@ -1897,6 +1897,7 @@ var toolDeclarations = [
   { name: "checkQrStatus", description: "MERCHANT: check whether the merchant's payment QR is active and why payments may not be accepted.", parameters: OBJ({}) },
   { name: "bookTechnician", description: "MERCHANT: book a field technician visit (the field team executes it).", parameters: OBJ({ slot: S("Preferred slot"), issue: S("Issue") }, ["slot", "issue"]) },
   { name: "requestDeviceReplacement", description: "MERCHANT: raise a Soundbox / device replacement request after diagnostics show a hardware fault.", parameters: OBJ({ reason: S("Fault found") }, ["reason"]) },
+  { name: "getGrowthInsights", description: "MERCHANT: read-only growth analysis of the merchant's OWN data (3-month collections trend, repeat customers, average bill, busiest hours, device health) plus data-backed Paytm growth opportunities. Use when the merchant asks how to grow their business, or briefly after a problem is handled. Never sanctions anything \u2014 offers go to a human sales rep via createSalesLead only if the merchant is interested.", parameters: OBJ({}, []) },
   {
     name: "createSalesLead",
     description: "MERCHANT (secondary): log a qualified lead (loan, extra Soundbox, card machine, insurance). A human sales rep follows up; you never sanction a loan.",
@@ -2487,6 +2488,41 @@ async function run(name, args, ctx) {
       tool(ctx, `${replacement ? "Device replacement requested" : "Technician booked"} ${id} (field team executes)`, "AUTO", "R8", m.businessName, { action: name, approver: "policy-engine" });
       return { status: replacement ? "REPLACEMENT_REQUESTED" : "BOOKED", requestId: id, caseRef: sc.case.ref, slot: replacement ? void 0 : args.slot };
     }
+    case "getGrowthInsights": {
+      const m = merchantOf(ctx);
+      if (!m) return { error: "Merchant not identified yet." };
+      const v = m.monthlyVolume;
+      const growthPct = Math.round((v[v.length - 1].amount - v[0].amount) / v[0].amount * 100);
+      const credits = db.merchantCredits.filter((c) => c.merchantId === m.id);
+      const byPayer = /* @__PURE__ */ new Map();
+      for (const c of credits) byPayer.set(c.payerVpa, (byPayer.get(c.payerVpa) || 0) + 1);
+      const repeatPct = byPayer.size ? Math.round([...byPayer.values()].filter((n) => n > 1).length / byPayer.size * 100) : 0;
+      const avgBill = credits.length ? Math.round(credits.reduce((a, c) => a + c.amount, 0) / credits.length) : 0;
+      const hours = /* @__PURE__ */ new Map();
+      for (const c of credits) {
+        const h = new Date(c.creditedAt).getHours();
+        hours.set(h, (hours.get(h) || 0) + 1);
+      }
+      const peak = [...hours.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const opportunities = [];
+      if (m.loanEligibility.eligible) opportunities.push({ product: "BUSINESS_LOAN", why: `Collections grew ${growthPct}% (${v[0].month}\u2192${v[v.length - 1].month}); pre-approved up to ${inr4(m.loanEligibility.maxAmount)} at ${m.loanEligibility.rate} for ${m.loanEligibility.tenureMonths} months \u2014 e.g. to stock up before peak season.`, nextStep: "If interested, log a lead; a human relationship manager confirms terms. Myraa never sanctions a loan." });
+      if (m.soundbox.status === "OFFLINE") opportunities.push({ product: "SOUNDBOX_FIX", why: `Soundbox ${m.soundbox.deviceId} is offline (battery ${m.soundbox.battery}%) \u2014 without the voice confirmation, more "maine pay kar diya" disputes happen at the counter.`, nextStep: "Run diagnostics / book a technician." });
+      if (avgBill >= 1500) opportunities.push({ product: "CARD_MACHINE", why: `Average bill is ${inr4(avgBill)} \u2014 a card machine lets customers pay bigger bills by card / EMI.`, nextStep: "Log a lead if interested." });
+      opportunities.push({ product: "REPEAT_CUSTOMER_OFFER", why: `${repeatPct}% of paying customers came back more than once${peak !== void 0 ? `; busiest around ${peak}:00` : ""} \u2014 a small loyalty cashback in quiet hours can lift footfall.`, nextStep: "Suggestion only \u2014 the merchant decides; no money moves." });
+      tool(ctx, `\u{1F4C8} Growth insights for ${m.businessName}: +${growthPct}% in 3 months, ${opportunities.length} opportunities`, "INFO", "R8", opportunities.map((o) => o.product).join(", "));
+      return {
+        merchant: m.businessName,
+        dataSource: "merchant's own ledger + profile (DEMO DATA)",
+        collections: v,
+        growthPct,
+        paymentsAnalysed: credits.length,
+        repeatCustomerPct: repeatPct,
+        averageBill: avgBill,
+        busiestHour: peak ?? null,
+        opportunities,
+        rule: "Present 2\u20133 opportunities briefly with the numbers; ask which interests them; only call createSalesLead if they say yes. Never promise approval."
+      };
+    }
     case "createSalesLead": {
       const m = merchantOf(ctx);
       if (!m) return { error: "Merchant not identified yet." };
@@ -2753,10 +2789,14 @@ function evidenceFilePath(id) {
   const p = import_path2.default.join(UPLOAD_DIR, import_path2.default.basename(e.fileName));
   return import_fs2.default.existsSync(p) ? { path: p, mime: e.mime || "image/jpeg" } : null;
 }
-var PRIMARY_VISION_MODEL = () => process.env.VISION_MODEL || "gemini-2.5-flash";
-var FALLBACK_VISION_MODEL = "gemini-2.5-flash-lite";
+var VISION_MODELS = () => [
+  process.env.VISION_MODEL || "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash"
+];
 async function extractPaymentDetails(base64, mime) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
   if (!apiKey) return { ok: false, error: "Vision model not configured" };
   try {
     const ai = new import_genai2.GoogleGenAI({ apiKey });
@@ -2767,21 +2807,23 @@ async function extractPaymentDetails(base64, mime) {
         { text: "This is a screenshot of a UPI / bank payment. Extract ONLY what is visibly written. Return JSON with keys: utr (12-digit UPI ref / UTR / transaction ID digits only, or null), amount (number in rupees or null), date (as shown or null), time (as shown or null), status (as shown, e.g. 'Successful'/'Pending'/'Failed', or null), payer (sender name if shown or null), payee (receiver name/UPI ID if shown or null), app (payment app name if identifiable or null), confidence ('high'|'medium'|'low'). Do not guess missing values." }
       ]
     }];
-    const call = (model) => ai.models.generateContent({
-      model,
-      contents,
-      config: { responseMimeType: "application/json", thinkingConfig: { thinkingBudget: 0 } }
-    });
-    let r;
-    try {
-      r = await Promise.race([
-        call(PRIMARY_VISION_MODEL()),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 15e3))
-      ]);
-    } catch (primaryErr) {
-      console.warn(`[Evidence] ${PRIMARY_VISION_MODEL()} failed (${primaryErr?.message}) \u2014 falling back to ${FALLBACK_VISION_MODEL}`);
-      r = await call(FALLBACK_VISION_MODEL);
+    let r = null;
+    let lastErr = null;
+    for (const model of VISION_MODELS()) {
+      try {
+        const cfg = { responseMimeType: "application/json" };
+        if (/^gemini-2\.5/.test(model)) cfg.thinkingConfig = { thinkingBudget: 0 };
+        r = await Promise.race([
+          ai.models.generateContent({ model, contents, config: cfg }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 15e3))
+        ]);
+        break;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[Evidence] ${model} failed (${err?.message})`);
+      }
     }
+    if (!r) throw lastErr || new Error("All vision models failed");
     const j = JSON.parse(r.text || "{}");
     const extracted = {
       utr: j.utr ? String(j.utr).replace(/[^A-Za-z0-9]/g, "").toUpperCase() || void 0 : void 0,
@@ -2880,7 +2922,8 @@ function merchantPrompt(merchantId) {
 
 CALL CONTEXT: The user is signed in to Paytm for Business as ${m.ownerName} (${m.businessName}, ${m.city}, merchant ID ${m.id}). Identity is confirmed \u2014 do not ask for it; identifyMerchant returns their profile if needed.
 Open complaints: ${open.length ? open.map((c) => `${c.ref} (${c.category}, ${c.status})`).join("; ") : "none"}.
-Greet ${m.ownerName.split(" ")[0]} ji simply as their Paytm for Business assistant ("Namaste ${m.ownerName.split(" ")[0]} ji! Main Myraa hoon, aapki Paytm for Business assistant. Bataiye, main aapki kaise madad kar sakti hoon?") \u2014 never say "context mein swagat hai". For "customer ne pay kiya par paise nahi aaye": ask for the UTR (or screenshot upload), amount and roughly when, then verifyIncomingPayment.`;
+Greet ${m.ownerName.split(" ")[0]} ji simply as their Paytm for Business assistant ("Namaste ${m.ownerName.split(" ")[0]} ji! Main Myraa hoon, aapki Paytm for Business assistant. Bataiye, main aapki kaise madad kar sakti hoon?") \u2014 never say "context mein swagat hai". For "customer ne pay kiya par paise nahi aaye": ask for the UTR (or screenshot upload), amount and roughly when, then verifyIncomingPayment.
+GROWTH: If ${m.ownerName.split(" ")[0]} ji asks how to grow the business (business kaise badhaun / sales badhani hai / loan), call getGrowthInsights and share 2\u20133 data-backed opportunities with the real numbers (growth %, pre-approved amount and rate, device health). Ask which interests them; only then createSalesLead. Never promise approval.`;
 }
 function customerPrompt(customerId) {
   const c = db.customers.find((x) => x.id === customerId);
@@ -2894,25 +2937,27 @@ Greet them warmly as their Paytm assistant ("Namaste ${c.name.split(" ")[0]}! Ma
 
 // server/business/conversations.ts
 var CHAT_MODELS = () => [
-  process.env.CHAT_MODEL || "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash"
+  process.env.CHAT_MODEL || "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash"
 ];
 async function generate(ai, contents, config2) {
-  let lastErr = null;
+  const errors = [];
   for (const model of CHAT_MODELS()) {
     try {
-      const extra = model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {};
+      const extra = /^gemini-2\.5/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {};
       return await Promise.race([
         ai.models.generateContent({ model, contents, config: { ...config2, ...extra } }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 1e4))
+        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 12e3))
       ]);
     } catch (e) {
-      lastErr = e;
-      console.warn(`[Chat] ${model} failed: ${e?.message || e}`);
+      const msg = String(e?.message || e);
+      errors.push(`${model}: ${msg}`);
+      console.warn(`[Chat] ${model} failed: ${msg}`);
     }
   }
-  throw lastErr || new Error("All chat models failed");
+  throw new Error(errors.join(" | "));
 }
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var sessionToConv = /* @__PURE__ */ new Map();
@@ -3702,8 +3747,8 @@ async function createBackendApp(opts = {}) {
       else {
         try {
           const ai = new import_genai4.GoogleGenAI({ apiKey: rawKey });
-          const r = await ai.models.generateContent({ model: "gemini-2.5-flash", contents: "hi", config: { thinkingConfig: { thinkingBudget: 0 } } });
-          geminiLiveCheck = { ok: true, sample: (r.text || "").slice(0, 40) };
+          const r = await ai.models.generateContent({ model: "gemini-3.1-flash-lite", contents: "hi" });
+          geminiLiveCheck = { ok: true, model: "gemini-3.1-flash-lite", sample: (r.text || "").slice(0, 40) };
         } catch (e) {
           geminiLiveCheck = { ok: false, error: String(e?.message || e).slice(0, 220) };
         }
@@ -3717,6 +3762,31 @@ async function createBackendApp(opts = {}) {
       serverless: !!opts.serverless,
       ...geminiLiveCheck ? { geminiProbe: geminiLiveCheck } : {}
     });
+  });
+  app.post("/api/tts", async (req, res) => {
+    const rawKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+    const text = String(req.body?.text || "").replace(/\*\*/g, "").trim().slice(0, 800);
+    if (!rawKey || !text) return res.status(400).json({ error: "bad request" });
+    const ai = new import_genai4.GoogleGenAI({ apiKey: rawKey });
+    for (const model of ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"]) {
+      try {
+        const r = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: text,
+            config: { responseModalities: [import_genai4.Modality.AUDIO], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } } }
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8e3))
+        ]);
+        const part = r.candidates?.[0]?.content?.parts?.find((p) => p?.inlineData?.data);
+        if (part?.inlineData?.data) {
+          return res.json({ audio: part.inlineData.data, mimeType: part.inlineData.mimeType || "audio/L16;rate=24000" });
+        }
+      } catch (e) {
+        console.warn(`[TTS] ${model} failed:`, e?.message || e);
+      }
+    }
+    return res.status(503).json({ error: "tts_unavailable" });
   });
   app.use("/legacy-portal", legacyPortalRouter());
   const signToken = (name) => {

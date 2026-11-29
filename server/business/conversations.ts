@@ -13,27 +13,29 @@ import { inboundPrompt, merchantPrompt, customerPrompt } from "./prompt";
 import { detectSecretSharing, detectTriggers, detectUserLanguage, quickSentiment } from "./policy";
 
 const CHAT_MODELS = () => [
-  process.env.CHAT_MODEL || "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
+  process.env.CHAT_MODEL || "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
 ];
 
-/** Fast text generation with per-model timeout and fallback across Flash tiers. */
+/** Fast text generation with per-model timeout and fallback across active Flash tiers. */
 async function generate(ai: GoogleGenAI, contents: any[], config: any) {
-  let lastErr: any = null;
+  const errors: string[] = [];
   for (const model of CHAT_MODELS()) {
     try {
-      const extra = model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {};
+      const extra = /^gemini-2\.5/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {};
       return await Promise.race([
         ai.models.generateContent({ model, contents, config: { ...config, ...extra } }),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 12000)),
       ]);
     } catch (e: any) {
-      lastErr = e;
-      console.warn(`[Chat] ${model} failed: ${e?.message || e}`);
+      const msg = String(e?.message || e);
+      errors.push(`${model}: ${msg}`);
+      console.warn(`[Chat] ${model} failed: ${msg}`);
     }
   }
-  throw lastErr || new Error("All chat models failed");
+  throw new Error(errors.join(" | "));
 }
 const now = () => new Date().toISOString();
 

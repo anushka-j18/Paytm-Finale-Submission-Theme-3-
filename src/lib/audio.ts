@@ -100,6 +100,7 @@ export class MyraaAudioSession {
   private onStateChange: (state: LiveState) => void;
   private onTranscription: (role: "user" | "model", text: string) => void;
   private onUserLiveText?: (text: string, isFinal: boolean) => void;
+  private onFallbackTurn?: (text: string) => Promise<{ reply: string; lang?: string } | null>;
   private onToolCall: (name: string, args: any, callback: (result: any) => void) => void;
   private onError: (error: string) => void;
   private onMemorySync?: (memories: any[]) => void;
@@ -118,10 +119,18 @@ export class MyraaAudioSession {
   private speechResultCount = 0;
   private speechRestartTimer: any = null;
 
+  // Serverless / non-WS voice fallback (e.g. Vercel deployment)
+  private wsConnectedOnce = false;
+  private fallbackMode = false;
+  private fallbackPendingText = "";
+  private fallbackSubmitTimer: any = null;
+  private fallbackBusy = false;
+
   constructor(handlers: {
     onStateChange: (state: LiveState) => void;
     onTranscription: (role: "user" | "model", text: string) => void;
     onUserLiveText?: (text: string, isFinal: boolean) => void;
+    onFallbackTurn?: (text: string) => Promise<{ reply: string; lang?: string } | null>;
     onToolCall: (name: string, args: any, callback: (result: any) => void) => void;
     onError: (error: string) => void;
     onMemorySync?: (memories: any[]) => void;
@@ -131,6 +140,7 @@ export class MyraaAudioSession {
     this.onStateChange = handlers.onStateChange;
     this.onTranscription = handlers.onTranscription;
     this.onUserLiveText = handlers.onUserLiveText;
+    this.onFallbackTurn = handlers.onFallbackTurn;
     this.onToolCall = handlers.onToolCall;
     this.onError = handlers.onError;
     this.onMemorySync = handlers.onMemorySync;
@@ -156,7 +166,16 @@ export class MyraaAudioSession {
 
   /** Sends a typed message into the live conversation (fallback when mic is noisy). */
   public sendText(text: string) {
+    if (this.fallbackMode) {
+      void this.runFallbackTurn(text);
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "text", text }));
+  }
+
+  /** Sends an arbitrary JSON control frame (e.g. pitch-mode slide changes). */
+  public sendJson(obj: any) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
   }
 
   /** Sets active speech recognition and Myraa reply language ("Auto" when langName is empty). */
@@ -207,6 +226,19 @@ export class MyraaAudioSession {
         if (!combined) return;
         const isFinal = !interimStr.trim() && !!finalStr.trim();
         this.onUserLiveText?.(combined, isFinal);
+        if (this.fallbackMode) {
+          this.fallbackPendingText = combined;
+          clearTimeout(this.fallbackSubmitTimer);
+          this.fallbackSubmitTimer = setTimeout(() => {
+            const pending = this.fallbackPendingText.trim();
+            if (pending && !this.fallbackBusy) {
+              this.fallbackPendingText = "";
+              this.resetSpeechTurn();
+              void this.runFallbackTurn(pending);
+            }
+          }, isFinal ? 550 : 1250);
+          return;
+        }
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(JSON.stringify({ type: "user_speech", text: combined, isFinal }));
         }
@@ -260,20 +292,83 @@ export class MyraaAudioSession {
     if (this.outputAudioCtx.state === "suspended") void this.outputAudioCtx.resume().catch(() => {});
   }
 
+  private async activateRestVoiceFallback() {
+    if (this.fallbackMode || !this.isActivated || !this.onFallbackTurn) return;
+    this.fallbackMode = true;
+    try { this.ws?.close(); } catch {}
+    this.ws = null;
+    try {
+      this.primeAudio();
+      if (!this.micStream && navigator.mediaDevices?.getUserMedia) {
+        this.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        if (this.inputAudioCtx && !this.inputAnalyser) {
+          this.inputAnalyser = this.inputAudioCtx.createAnalyser();
+          this.inputAnalyser.fftSize = 256;
+          this.micSourceNode = this.inputAudioCtx.createMediaStreamSource(this.micStream);
+          this.micSourceNode.connect(this.inputAnalyser);
+        }
+      }
+      this.setState("listening");
+      this.startSpeechRecognition();
+    } catch (e: any) {
+      this.onError(e?.message || "Microphone access needed for voice.");
+      this.disconnect();
+    }
+  }
+
+  private async runFallbackTurn(userText: string) {
+    if (!this.onFallbackTurn || !userText.trim() || this.fallbackBusy) return;
+    this.fallbackBusy = true;
+    try {
+      const out = await this.onFallbackTurn(userText.trim());
+      if (!this.isActivated || !out?.reply) return;
+      this.onTranscription("model", out.reply);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(out.reply);
+          u.lang = this.recognitionLang || (/[\u0900-\u097F]/.test(out.reply) ? "hi-IN" : /[\u0A80-\u0AFF]/.test(out.reply) ? "gu-IN" : "en-IN");
+          u.onstart = () => { if (this.isActivated) this.setState("speaking"); };
+          u.onend = () => {
+            if (this.isActivated) {
+              this.setState("listening");
+              this.onEvent?.({ type: "turnComplete" });
+            }
+          };
+          u.onerror = () => {
+            if (this.isActivated) {
+              this.setState("listening");
+              this.onEvent?.({ type: "turnComplete" });
+            }
+          };
+          window.speechSynthesis.speak(u);
+        } catch {
+          this.setState("listening");
+        }
+      }
+    } finally {
+      this.fallbackBusy = false;
+    }
+  }
+
   // Requests microphone and creates connections
   public async connect() {
     if (this.isActivated) return;
     this.isActivated = true;
+    this.wsConnectedOnce = false;
+    this.fallbackMode = false;
     this.setState("connecting");
     this.primeAudio();
 
     try {
-      // 1. Establish custom WebSocket server bridge
+      // 1. Establish custom WebSocket server bridge (use VITE_WS_URL when split from Vercel frontend)
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      this.ws = new WebSocket(`${protocol}//${window.location.host}/live${this.query}`);
+      const wsBase = ((import.meta as any).env?.VITE_WS_URL || `${protocol}//${window.location.host}`).replace(/\/$/, "");
+      this.ws = new WebSocket(`${wsBase}/live${this.query}`);
       this.ws.binaryType = "blob";
 
       this.ws.onopen = async () => {
+        this.wsConnectedOnce = true;
         console.log("[Myraa] Connected to server side WS bridge");
         try {
           // Guard against early user disconnect during connection setup
@@ -395,7 +490,7 @@ export class MyraaAudioSession {
             return;
           }
 
-          if (["session", "action", "thinking", "portal", "human_joined", "agent_message", "conv_sync", "transcription_replace"].includes(data.type)) {
+          if (["session", "action", "thinking", "portal", "human_joined", "agent_message", "conv_sync", "transcription_replace", "slide"].includes(data.type)) {
             this.onEvent?.(data);
             return;
           }
@@ -480,12 +575,21 @@ export class MyraaAudioSession {
 
       this.ws.onerror = (wsError) => {
         console.error("WebSocket transport error:", wsError);
+        if (!this.wsConnectedOnce && this.onFallbackTurn) {
+          void this.activateRestVoiceFallback();
+          return;
+        }
         this.onError("Holographic network link lost. Please check connection.");
         this.disconnect();
       };
 
       this.ws.onclose = () => {
         console.log("WebSocket connection closed");
+        if (this.fallbackMode) return;
+        if (!this.wsConnectedOnce && this.onFallbackTurn && this.isActivated) {
+          void this.activateRestVoiceFallback();
+          return;
+        }
         this.disconnect();
       };
 
@@ -589,6 +693,9 @@ export class MyraaAudioSession {
   // Fully cleanup and release microphones & connection sockets
   public disconnect() {
     this.isActivated = false;
+    this.fallbackMode = false;
+    clearTimeout(this.fallbackSubmitTimer);
+    try { if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
     this.stopSpeechRecognition();
     this.setState("disconnected");
 

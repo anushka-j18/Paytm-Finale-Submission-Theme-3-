@@ -10,7 +10,9 @@ import { GoogleGenAI } from "@google/genai";
 import { db, uid, Evidence } from "./db";
 import { logEvent } from "./ops";
 
-const UPLOAD_DIR = path.join(process.cwd(), "server", "uploads");
+const UPLOAD_DIR = process.env.VERCEL
+  ? path.join("/tmp", "myraa-uploads")
+  : path.join(process.cwd(), "server", "uploads");
 const MAX_BYTES = 3 * 1024 * 1024;
 const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp"]);
 

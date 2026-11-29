@@ -43,17 +43,21 @@ export default function Dashboard() {
 
   useEffect(() => {
     let stop = false;
+    let wsUp = false;
+    const pollSnap = () => fetch("/api/ops/snapshot").then((r) => (r.ok ? r.json() : null)).then((s) => { if (s && !stop) { setSnap(s); if (!wsUp) setConnected(true); } }).catch(() => {});
     const connect = () => {
-      const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ops`);
+      const wsBase = ((import.meta as any).env?.VITE_WS_URL || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`).replace(/\/$/, "");
+      const ws = new WebSocket(`${wsBase}/ops`);
       wsRef.current = ws;
-      ws.onopen = () => setConnected(true);
-      ws.onclose = () => { setConnected(false); if (!stop) setTimeout(connect, 1200); };
+      ws.onopen = () => { wsUp = true; setConnected(true); };
+      ws.onclose = () => { wsUp = false; if (!stop) setTimeout(connect, 3000); };
       ws.onmessage = (e) => { const d = JSON.parse(e.data); if (d.type === "snapshot") setSnap(d.snapshot); };
     };
+    pollSnap();
     connect();
     loadPolicy();
-    const tick = setInterval(() => setSnap((s: any) => (s ? { ...s } : s)), 5000);
-    return () => { stop = true; clearInterval(tick); wsRef.current?.close(); };
+    const poll = setInterval(() => { if (!wsUp) void pollSnap(); else setSnap((s: any) => (s ? { ...s } : s)); }, 2500);
+    return () => { stop = true; clearInterval(poll); wsRef.current?.close(); };
   }, []);
 
   const loadPolicy = () => {

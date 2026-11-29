@@ -334,6 +334,21 @@ export default function ChatApp() {
         else if (/(thanks|shukriya|great|awesome|dhanyavaad|dhanyawad|aabhar)/.test(low)) setEmotion("happy");
         else setEmotion("thinking");
       },
+      onFallbackTurn: async (spokenText) => {
+        const cid = convId || (await ensureConv())?.id;
+        if (!cid) return null;
+        convId = cid;
+        const r = await api<Conv>(`/api/conversations/${cid}/messages`, { text: spokenText });
+        if (!r.ok) return null;
+        setConv(r.data);
+        msgsRef.current = r.data.messages || [];
+        liveUserRef.current = "";
+        setLiveUserText("");
+        clientSpeechActiveRef.current = false;
+        const myraaMsgs = (r.data.messages || []).filter((m) => m.role === "myraa");
+        const reply = myraaMsgs[myraaMsgs.length - 1]?.text || "";
+        return reply ? { reply, lang: r.data.language } : null;
+      },
       onTranscription: (role, t) => {
         if (role === "user") {
           if (clientSpeechActiveRef.current) return;
@@ -577,9 +592,9 @@ export default function ChatApp() {
 
         {/* messages */}
         <div ref={listRef} className="flex-1 overflow-y-auto myraa-scroll">
-          <div className="max-w-[760px] mx-auto px-5 md:px-8 xl:pr-[300px] 2xl:pr-0 pb-44 pt-2 xl:ml-[max(2rem,calc((100%-1180px)/2))]">
+          <div className="max-w-[760px] mx-auto px-5 md:px-8 xl:pr-[300px] 2xl:pr-0 pb-36 pt-2 xl:ml-[max(2rem,calc((100%-1180px)/2))]">
             {msgs.length === 0 && !sending ? (
-              <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="pt-[12vh]">
+              <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="pt-4 md:pt-8">
                 <div className="inline-flex items-center gap-1.5 text-[12px] px-3 py-1 rounded-full glass text-blue-700 mb-4"><MyraaMark size={14} /> Myraa AI</div>
                 <div className="text-[36px] md:text-[46px] font-bold leading-[1.08] tracking-tight text-ink">Namaste! <span className="bg-gradient-to-r from-blue-700 via-blue-500 to-sky-400 bg-clip-text text-transparent">Main Myraa hoon.</span></div>
                 <div className="text-[18px] text-slate-600 mt-3 max-w-lg">Payment ki koi bhi problem — I'll check the records, register your complaint and keep you updated. Type, or tap the mic to talk.</div>

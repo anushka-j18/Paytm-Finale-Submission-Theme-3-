@@ -205,7 +205,14 @@ async function respond(c: Conversation, userText: string | null, opts: { asSyste
     }
   } catch (e: any) {
     console.error("[Chat]", e.message);
-    appendMessage(c, { role: "myraa", text: "Sorry — I couldn't reach my systems just now. Please try again in a moment.", channel: "chat" });
+    const missingKey = /GEMINI_API_KEY missing/i.test(String(e?.message || ""));
+    appendMessage(c, {
+      role: "myraa",
+      text: missingKey
+        ? "Server setup needed: please add `GEMINI_API_KEY` (and `DATABASE_URL`) in your hosting Environment Variables and redeploy."
+        : "Sorry — I couldn't reach my systems just now. Please try again in a moment.",
+      channel: "chat",
+    });
   } finally {
     busy.delete(c.id);
     pushSnapshot();
